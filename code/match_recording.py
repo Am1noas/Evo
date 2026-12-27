@@ -45,6 +45,7 @@
 import inspect
 import json
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -190,6 +191,13 @@ def _start_recording(rec, pid, cancel):
     return rec.start(pid)
 
 
+def _tagged(log, tag):
+    """后台只持有开录时的短号。旧任务无编号，损坏的缓存字段也不直接写日志。"""
+    if not isinstance(tag, str) or not re.fullmatch(r"[0-9a-f]{6}-[1-9][0-9]{0,8}", tag):
+        return log
+    return lambda text, *args, **kwargs: log(f"{text}｜局 {tag}", *args, **kwargs)
+
+
 class MatchRecorder:
     """settings()：读设置（字典）；clock：time.monotonic（测试换）；
     obs_factory：录制策略是 OBS 时建 obs_control.ObsRecording；obs：找 OBS、看开没开、打开它（obs_control，测试换成假的）；
@@ -200,8 +208,10 @@ class MatchRecorder:
 
     def __init__(self, log, settings=app_settings.load, data_dir=DATA_DIR, factory=obs_engine.EmbeddedRecording,
                  clock=time.monotonic, find_pid=apex_pid, obs_factory=obs_control.ObsRecording, obs=obs_control,
-                 engine=obs_engine, mode=None, account=None, place=None):
+                 engine=obs_engine, mode=None, account=None, place=None, *, match_tag=None):
         self.log, self.settings, self.data_dir = log, settings, Path(data_dir)
+        self.match_tag, self._recording_tag = match_tag, None
+        self._recording_log = log
         self.factory, self.clock, self.find_pid = factory, clock, find_pid
         self.obs_factory, self.obs = obs_factory, obs
         self.engine = engine
@@ -225,6 +235,7 @@ class MatchRecorder:
         self.knocked_event = None  # 最近一次待核实的自己倒地事件 供短时误判撤回用
         self.knocked_at = None  # 最近一次自己倒地的时钟时刻
         self._poll_inflight = False
+        self._poll_warned = False
         self._poll_worker = None
         self.legend_name = None
         self.recovered = False  # 上次没拼完的已经拼过了（每次记录只做一次）
@@ -403,7 +414,7 @@ class MatchRecorder:
         if not self.mode_said:
             self.mode_said = True
             done = "停下、删掉录了的这一段" if self.rec is not None else "不录"
-            self.log(f"录像：这一局是{modes.label(found)}，设置里没勾这种模式，{done}")
+            self._recording_log(f"录像：这一局是{modes.label(found)}，设置里没勾这种模式，{done}")
         if self.rec is not None:
             # covered 不动：这一局不再开录（开局画面上开录的，covered 还是 BANNER：认出左下角时 _start 再看一次，照样不录）
             with self._lock:
@@ -435,12 +446,12 @@ class MatchRecorder:
         探编码器时就不用顺便看内置 OBS 用的哪块了。"""
         self.check_gpu = self.engine.look_at_gpus(log=self.log, whole_screen=whole_screen)
 
-    def _say_once(self, text):
+    def _say_once(self, text, log=None):
         with self._lock:
             if text in self.said:
                 return
             self.said.add(text)
-        self.log(text)
+        (log or self.log)(text)
 
     def _ensure_obs(self, settings):
         """录制策略是 OBS：OBS 开着返回 "running"；没开着就帮玩家打开（缩在托盘里），打开了返回 "launched"（要等它启动好），
@@ -474,6 +485,11 @@ class MatchRecorder:
         self.covered = BANNER if in_match.started is None else in_match.started
         if not settings.get(SETTING, False):
             return
+        try:
+            self._recording_tag = self.match_tag(in_match) if self.match_tag else None
+        except Exception:  # noqa: BLE001 诊断取不到短号也照常开录
+            self._recording_tag = None
+        self._recording_log = log = _tagged(self.log, self._recording_tag)
         self.wanted = recorder.wanted_modes(settings)
         self.mode_ok = False
         # 录哪些模式：已经认出是没勾的就不开录。在开局画面上开录（选传奇时）的那一张不看：横幅还没读（下一张才读），
@@ -487,16 +503,17 @@ class MatchRecorder:
             ready = self._ensure_obs(settings)
             if ready != "running":  # 开局时 OBS 才打开（中途换成了 OBS、或者玩家把它关了）：这一局来不及
                 if ready == "launched":
-                    self.log("录像：OBS 刚打开，这一局来不及录，下一局开始用 OBS 录")
+                    log("录像：OBS 刚打开，这一局来不及录，下一局开始用 OBS 录")
                 return
-            rec = self.obs_factory(ffmpeg, options_from(settings), out_dir, log=self.log, rules=self.rules, settings=settings)
+            rec = self.obs_factory(ffmpeg, options_from(settings), out_dir, log=log, rules=self.rules, settings=settings)
         else:  # 录制策略"Evo"：内置 OBS 录
-            rec = self.factory(ffmpeg, options_from(settings), out_dir, log=self.log, rules=self.rules)
+            rec = self.factory(ffmpeg, options_from(settings), out_dir, log=log, rules=self.rules)
         cutoff = time.time()  # 这以后还在写的是这一局：收拾上次没录完的时候不动它
         if self.rec is not None:
             self._cancel_pending_start(self.rec)
         with self._lock:
             self.rec = rec
+            self._poll_warned = False
             self.knock_event = None
             self.knocked_event, self.knocked_at = None, None
             self.kp_snips = []
@@ -517,7 +534,7 @@ class MatchRecorder:
             self.keep_rules = kr if kr["enabled"] else None
         self.next_poll = self.clock() + POLL_SECONDS
         if fallback:
-            self.log(f"录像：开局画面以后 {self._fallback_seconds():.0f} 秒还没认出左下角你的传奇，先开始录了（设置里选的是跳伞时开始录）")
+            log(f"录像：开局画面以后 {self._fallback_seconds():.0f} 秒还没认出左下角你的传奇，先开始录了（设置里选的是跳伞时开始录）")
         if not self.recovered and ffmpeg:  # 上次 Evo 崩了没拼完的：这次第一次开录时在后台拼好
             self.recovered = True
             self._background(lambda: self.engine.recover_leftovers(ffmpeg, out_dir, log=self.log, before=cutoff),
@@ -595,9 +612,9 @@ class MatchRecorder:
         if error is not None:
             kind, msg = error
             if kind == "unavailable":
-                self._say_once(msg)
+                self._say_once(msg, self._recording_log)
             else:
-                self.log(msg)
+                self._recording_log(msg)
         if cleared:
             self.state = None
             self.top = None
@@ -753,14 +770,22 @@ class MatchRecorder:
             if self._poll_inflight:
                 return
             self._poll_inflight = True
+            warned = self._poll_warned
+
+        log = self._recording_log
 
         def run_poll():
+            failed = False
             try:
                 rec.poll()
             except Exception as e:  # noqa: BLE001 后台轮询异常不带走记录程序
-                self.log(f"录像：后台检查状态出错（{type(e).__name__}: {e}）")
+                failed = True
+                if not warned:
+                    log(f"录像：后台检查状态出错（{type(e).__name__}: {e}）")
             finally:
                 with self._lock:
+                    if self.rec is rec:  # 旧轮询晚到，不能压住新录像首次报错
+                        self._poll_warned = failed
                     self._poll_inflight = False
 
         worker = self._background(run_poll, "录像检查状态")
@@ -914,7 +939,7 @@ class MatchRecorder:
             if found:
                 said.append(f"{len(found)} 次{label}")
         marked = True
-        log = self.log
+        log = _tagged(self.log, job.get("match_tag"))
         if events:
             marked = add_events(job["path"], events, log=log)
             if marked:
@@ -965,6 +990,7 @@ class MatchRecorder:
                     "keep_rules": job.get("keep_rules"),
                     "ffmpeg": None if job["ffmpeg"] is None else str(job["ffmpeg"]), "out_dir": str(job["out_dir"]),
                     "limit": job["limit"], "values": [[t, v] for t, v in job["values"]],
+                    "match_tag": job.get("match_tag"),
                     "snips": [{"t": t, **s} for (t, _), s in zip(rest, states)]}
             target = self._pending_dir() / (Path(job["path"]).stem + ".npz")
             try:
@@ -976,7 +1002,7 @@ class MatchRecorder:
                 os.replace(part, target)
                 saved += 1
             except OSError as e:
-                self.log(f"录像：没读完的击杀存不下（{e}），这一局的高光不剪了")
+                _tagged(self.log, job.get("match_tag"))(f"录像：没读完的击杀存不下（{e}），这一局的高光不剪了")
         if saved:
             self.log(f"录像：还有 {saved} 局的击杀没读完，下次打开游戏回到大厅时接着读"
                      + ("（只录高光的到时再剪）" if any(j["keep_only"] is not None for j in self.pending) else ""))
@@ -1003,7 +1029,8 @@ class MatchRecorder:
             self.pending.append({"snips": snips, "next": 0, "values": [(t, v) for t, v in meta["values"]], "path": path,
                                  "finished": finished, "keep_only": meta["keep_only"],
                                  "keep_rules": meta.get("keep_rules"), "ffmpeg": meta["ffmpeg"],
-                                 "out_dir": Path(meta["out_dir"]), "limit": meta["limit"], "saved": f})
+                                 "out_dir": Path(meta["out_dir"]), "limit": meta["limit"], "saved": f,
+                                 "match_tag": meta.get("match_tag")})
         if self.pending:
             self.rules = self.rules or recorder.load_rules()
             self._trim_pending()
@@ -1062,9 +1089,10 @@ class MatchRecorder:
         if self.covered is BANNER:  # 这一局录完了：下一局的横幅再录（结算画面都在收尾的几秒里也不怕，反馈版 #15）
             self.covered = None
         cancelled = self._cancel_pending_start(rec)
+        log = self._recording_log
         if cancelled:
             if cancelled == "cancelled":
-                self.log("录像：这一局在开录完成前就结束了，没录上")
+                log("录像：这一局在开录完成前就结束了，没录上")
             self.legend_name, self.stop_at, self.match_account, self.match_place = None, None, None, None
             self.kp_last = {}
             return
@@ -1098,12 +1126,12 @@ class MatchRecorder:
         self.legend_name, self.stop_at, self.match_account, self.match_place = None, None, None, None
         if not self.genuine:  # 没看到开局画面、也没看到结算画面：多半是靶场，不留（不拼 MP4，在后台停下、删掉）
             self.kp_last = {}
-            self.log("录像：这一段没看到开局画面、也没看到结算画面（多半是靶场），不留")
+            log("录像：这一段没看到开局画面、也没看到结算画面（多半是靶场），不留")
             self._background(lambda: self._abort_after_poll(rec), "录像删掉靶场")
             return
         job = {"snips": snips, "next": 0, "values": [], "path": None, "finished": threading.Event(),
                "keep_only": self.keep_only, "keep_rules": self.keep_rules, "ffmpeg": getattr(rec, "ffmpeg", None),
-               "out_dir": rec.out_dir, "limit": self.limit}
+               "out_dir": rec.out_dir, "limit": self.limit, "match_tag": self._recording_tag}
         self.kp_last = {}
         pending = bool(snips)
         if pending:
@@ -1118,7 +1146,7 @@ class MatchRecorder:
                     if pending:
                         recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
                     else:
-                        self._apply_retention(job, self.log)
+                        self._apply_retention(job, log)
             finally:
                 job["finished"].set()
 

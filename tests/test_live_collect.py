@@ -301,10 +301,14 @@ def collect_hotpath_checks():
     db = DATA_DIR / "live-collect-test" / "hotpath.db"
     db.parent.mkdir(parents=True, exist_ok=True)
     checkpoints = []
+    match_tags = []
 
     def record_checkpoint(line):
         if "[INFO] 在" in line:
-            checkpoints.append((state["frame"], line.split("[INFO] ", 1)[1]))
+            message, _, detail = line.split("[INFO] ", 1)[1].partition("｜局 ")
+            checkpoints.append((state["frame"], message))
+            if detail:
+                match_tags.append(detail.split("｜", 1)[0])
 
     with mock.patch.object(live_collect.wgc_capture, "GameCamera", FakeCam), \
             mock.patch.object(live_collect, "time", FakeClock()), \
@@ -337,7 +341,9 @@ def collect_hotpath_checks():
     out[f"局内存活转吃鸡奇数首帧即认出冠军横幅（placements={placements}, detect={detect_calls}）"] = (
         placements == [1] and "冠军" in detect_calls and "存活" not in detect_calls)
     out[f"跳过总结页时立即报入库，第三张大厅新帧才切页（{checkpoints}）"] = (
-        checkpoints == [(1, "在 #1(预计) 编号局内（开局画面｜排位）｜进局"),
+        len(match_tags) == 4 and len(set(match_tags)) == 1
+        and checkpoints == [(1, "在 #1(预计) 编号局内（开局画面｜排位）｜进局"),
+                        (2, "在 #1(预计) 编号局内（存活｜排位）"),
                         (3, "在局外（识别到：冠军横幅）｜离开 #1(预计)"),
                         (4, "在局外（识别到：冠军横幅）｜入库 #1"),
                         (8, "在局外（识别到：大厅）")])
