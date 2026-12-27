@@ -87,7 +87,7 @@ from ocr import SMALL_CROP_PARAMS, LazyEngine, load_config
 from pack_watcher import PackWatcher
 from paths import CAPTURES_DIR
 from player_name import PlayerNameReader
-from post_match import SAME_MATCH_SECONDS, SOURCE_CHAMPION, SOURCE_SUMMARY, PostMatch
+from post_match import SAME_MATCH_SECONDS, SOURCE_CHAMPION, SOURCE_SUMMARY, PostMatch, update_unedited
 from process_info import memory_mb, set_full_speed, set_low_priority
 from screens import GameScreens
 from status_log import StatusTracker
@@ -572,7 +572,7 @@ class SummaryWatcher:
             fields = dict.fromkeys(skip)
         if mode_changed:
             fields["mode"] = mode
-        storage.update_match(self.conn, self.last_saved_id, fields)
+        update_unedited(self.conn, self.last_saved_id, fields)
         readings, scores = summary_readings(merged, skip)
         storage.save_readings(self.conn, self.last_saved_id, SOURCE_SUMMARY, readings,
                               f"{when:%Y-%m-%d %H:%M:%S}", scores)
