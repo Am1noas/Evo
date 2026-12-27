@@ -91,8 +91,8 @@ from post_match import SAME_MATCH_SECONDS, SOURCE_CHAMPION, SOURCE_SUMMARY, Post
 from process_info import memory_mb, set_full_speed, set_low_priority
 from screens import GameScreens
 from status_log import StatusTracker
-from summary_page import (KEY_FIELDS, detect_mode, is_champion, read_summary, show, skip_fields, summary_problems,
-                          summary_readings, summary_to_match)
+from summary_page import (KEY_FIELDS, detect_mode, is_champion, read_summary, same_piece, show, skip_fields,
+                          summary_problems, summary_readings, summary_to_match)
 from teammates import describe, read_teammates
 from ui_calibration.live_auto import CORE_READY_MESSAGE, LiveCalibrationManager
 from ui_calibration.resolver import FAILURE_THRESHOLD, RoiResolver, is_official_aspect
@@ -1248,7 +1248,8 @@ class SeasonWatcher:
     - 只读自己的：页面上的名字要是 Evo 认识的自己的名字（对局里出现过的）；Evo 还没记过一局时都算自己的
     对局中不读。认这一页、读数都只在录入模式里做，平时一点不多花。"""
 
-    OWNER_SECONDS = 30  # 读过一次页面上的名字，这么久之内回到数据页（比如下拉菜单收起来）不再读
+    OWNER_SECONDS = 30  # 从实际读名算起，缓存命中不续期
+    RETRY_SECONDS = 2  # 首帧模糊不必等半分钟
 
     def __init__(self, engine, conn, post, log, play=None):
         self.engine, self.conn, self.post, self.log = engine, conn, post, log
@@ -1263,7 +1264,7 @@ class SeasonWatcher:
         self.last = {}  # 每一栏上一张读到的语言、哪一项和读数，连续两张一样才存
         self.stored = {}  # 这一次录入存过的：哪一项 → 读数（数字没变就不再存）
         self.said = set()  # 已经在日志里说过的（被挡住、0 局、不是自己的），每项只说一次
-        self.owner = None  # 页面上的名字和它是不是自己：(名字, 是不是自己, 读的时刻)
+        self.owner = None  # (名字, 是不是自己, 实际读名时间, 页面和账号, 姓名区域灰度图)
         self.showing = False  # 上一张是数据页（截图加快）
 
     @property
@@ -1293,6 +1294,7 @@ class SeasonWatcher:
         self._reset()
 
     def skip_frame(self):
+        self.owner = None
         self.showing = False
         self.last.clear()
 
@@ -1334,20 +1336,34 @@ class SeasonWatcher:
         self._panel("career", (None, "career"), "大逃杀", frame, now, lang)
 
     def _own(self, page, frame, now):
-        """页面上的名字是不是自己（结果留 OWNER_SECONDS 秒）。"""
-        if self.owner is None or (now - self.owner[2]).total_seconds() > self.OWNER_SECONDS:
-            name = page.name(frame)
-            mine = {storage.untagged_key(k) for k in storage.known_names(self.conn)} | (
-                {storage.untagged_key(self.post.player_name)} if self.post.player_name else set())
-            own = name is not None and (not mine or any(
-                storage.same_name(storage.untagged_key(name), known) for known in mine))  # 数据页上的名字不带战队标签
-            self.owner = (name, own, now)
-            if not own:
-                self._say(("owner", name), now, f"数据页上是 {name or '（名字没读出来）'}，不是 Evo 认识的你的名字，不读"
-                          "（只录自己的；好友资料页也是这一页）")
-        else:
-            self.owner = (*self.owner[:2], now)
-        return self.owner[1]
+        """只在同一账号、同一数据页、名字区域不变时复用核验结果。"""
+        context = (page, self.post.account_id, self.post.player_name)
+        cfg = page.cfg
+        area = layout.cut(frame, cfg["name"]["roi"], cfg["base_resolution"], cfg.get("anchor"))
+        if not area.size:
+            self.owner = None
+            return False
+        image = cv2.cvtColor(area, cv2.COLOR_BGR2GRAY)
+        if self.owner is not None:
+            _, own, checked, source, before = self.owner
+            ttl = self.OWNER_SECONDS if own else self.RETRY_SECONDS
+            if (source == context and 0 <= (now - checked).total_seconds() < ttl
+                    and same_piece(before, image, cfg["unchanged"])):
+                return own
+        name = page.name(frame)
+        own = False
+        if name:
+            mine = storage.known_names(self.conn)
+            if self.post.player_name:
+                mine.add(self.post.player_name)
+            own = not mine or any(storage.same_name(name, known) for known in mine)
+            if own and self.post.account_id is not None:
+                own = storage._unique_season_acct(self.conn, name) in (None, self.post.account_id)
+        self.owner = (name, own, now, context, image)
+        if not own:
+            self._say(("owner", name), now, f"数据页上是 {name or '（名字没读出来）'}，不是 Evo 认识的你的名字，不读"
+                      "（只录自己的；好友资料页也是这一页）")
+        return own
 
     def _panel(self, panel, key, season_name, frame, now, lang):
         from season_stats import check, empty, show
@@ -1362,14 +1378,15 @@ class SeasonWatcher:
             self.last.pop(panel, None)
             self._say(("blank", key), now, f"数据页（{what}）没读到数字，继续等待读取")
             return
-        current = (lang, key, values)
+        entry = (self.post.account_id, storage.name_match_key(self.owner[0]), key)
+        current = (lang, entry, values)
         stable = self.last.get(panel) == current
         self.last[panel] = current
-        if not stable or self.stored.get(key) == values:
+        if not stable or self.stored.get(entry) == values:
             return
         values, approx, problems = check(values, reading["approx"])
         if empty(values):
-            self.stored[key] = reading["values"]
+            self.stored[entry] = reading["values"]
             self._say(("empty", key), now, f"数据页：{what} 0 局，不记")
             return
         stat_id = storage.save_season_pending(self.conn, {
@@ -1377,7 +1394,7 @@ class SeasonWatcher:
             "season": key[0], "kind": key[1], "season_name": season_name,
             **values, "approx": sorted(approx), "read_at": f"{now:%Y-%m-%d %H:%M:%S}",
             "review_note": "\n".join(problems) or None})
-        self.stored[key] = reading["values"]  # 拒绝降级也记住当前读数 避免稳定残缺帧重复校验与查库
+        self.stored[entry] = reading["values"]  # 拒绝降级也记住当前读数 避免稳定残缺帧重复校验与查库
         if stat_id is None:
             return
         self.saved += 1
