@@ -644,6 +644,28 @@ def stale_recovery_checks():
         and all(a is None for a in after_pause_1)
         and first_reset == "reset"
         and all(a is None for a in after_pause_2))
+
+    front_state = [False]
+    front_calls = [0]
+
+    def transient_front():
+        front_calls[0] += 1
+        return front_state[0]
+
+    tr_watch = live_collect.StaleWatch([].append, in_front=transient_front)
+    tr_watch.update(True, 0, t0)
+    tr_before = [tr_watch.update(False, tick, t0) for tick in range(1, 122)]
+    front_state[0] = True
+    tr_after = [(tick, tr_watch.update(False, tick, t0)) for tick in range(122, 420)]
+    tr_hits = [(tick, action) for tick, action in tr_after if action is not None]
+    out["StaleWatch 满 2 分钟瞬态非前台后恢复前台（未调用 on_pause）仍能完成 reset -> restart 且低频节流查询"] = (
+        all(a is None for a in tr_before)
+        and len(tr_hits) == 2
+        and tr_hits[0][1] == "reset"
+        and tr_hits[1][1] == "restart"
+        and tr_hits[0][0] >= 121 + live_collect.STALE_RECOVER_MINUTES * 60
+        and tr_hits[1][0] - tr_hits[0][0] >= live_collect.STALE_ESCALATE_MINUTES * 60
+        and front_calls[0] <= 20)
     return out
 
 
@@ -652,7 +674,7 @@ def no_screen_snapshot_checks():
     out = {}
     snap = live_collect._format_no_screen_snapshot(
         "dxcam", 2700, 2580, 3,
-        look_screen=lambda: {"primary": True, "game_size": (1920, 1080), "fills": False, "offset": (160, 90)},
+        look_screen=lambda: {"primary": True, "game_size": (1920, 1080), "fills": False, "game_offset": (160, 90)},
         read_mode=lambda: "窗口",
     )
     fallback = live_collect._format_no_screen_snapshot(

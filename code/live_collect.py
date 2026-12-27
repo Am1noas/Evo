@@ -106,6 +106,7 @@ NO_SCREEN_WARNING_MINUTES = 45  # 这么久一个画面都没认出来，在日�
 STALE_WARNING_MINUTES = 2  # 这么久一张新画面都没截到，在日志里写一行（截屏卡住了，或者切出去了、屏幕没动；见 StaleWatch）
 STALE_RECOVER_MINUTES = 2  # 前台静帧达到该分钟数时触发首次重建截屏对象
 STALE_ESCALATE_MINUTES = 2  # 重建截屏后冷却窗口内仍无新画面且在前台时升级新开记录程序
+STALE_ASK_SECONDS = 30  # 静帧触发恢复判断后最多每隔这么久重查一次 Apex 在不在前台 避免每帧列进程
 BLACK_WARNING_SECONDS = 60  # 截到的新画面这么久都是全黑，在日志里写一行（截到的多半不是游戏；见 BlackWatch）
 GRAB_ERROR_REPEAT_SECONDS = 60  # 同一种截屏错误这么久只写一次（见 GrabErrors）
 NO_GAME_MINUTES = 3  # 对局中这么久没看到游戏、Apex 却在前台：截到的多半不是游戏画面（见 NoGameWatch）
@@ -712,13 +713,15 @@ class StaleWatch:
         self.warned = False
         self.resets = 0
         self.next_recover = None
-        self.fg_stale_since = None  # 仅在确认前台时记录 切后台即清零
+        self.next_ask = None
+        self.fg_stale_since = None  # 连续前台静帧起算时刻 切后台或未知时清零
 
     def on_pause(self):
         """游戏切到后台、最小化或主屏被遮挡时清零静帧恢复计时 避免后台静止画面触发误重置。"""
         self.since = None
         self.fg_stale_since = None
         self.next_recover = None
+        self.next_ask = None
         self.resets = 0
         self.warned = False
 
@@ -728,6 +731,13 @@ class StaleWatch:
         except OSError:
             return None
 
+    def _recover_window(self):
+        return (STALE_RECOVER_MINUTES if self.resets == 0 else STALE_ESCALATE_MINUTES) * 60
+
+    def _clear_fg_stale(self):
+        self.fg_stale_since = None
+        self.next_recover = None
+
     def update(self, fresh, tick, now, *, can_recover=True):
         """每截一张调用一次。fresh：这张是不是新画面（capture.FreshFrames.fresh）；tick：time.monotonic()；now：datetime；
         can_recover：当前截屏方式是否允许触发重建/重启（例如 mss 无需重建）。返回 "reset" / "restart" / None。"""
@@ -735,11 +745,11 @@ class StaleWatch:
             if self.warned and self.since is not None:
                 self.log(f"[{now:%H:%M:%S}] 截屏恢复了：{(tick - self.since) / 60:.0f} 分钟没截到新画面以后，又截到了")
             self.since = None
-            self.fg_stale_since = None
+            self._clear_fg_stale()
+            self.next_ask = None
             self.last_fresh = now
             self.warned = False
             self.resets = 0
-            self.next_recover = None
             return None
         if self.since is None:
             self.since = tick
@@ -749,32 +759,46 @@ class StaleWatch:
             self.warned = True
             old = f"一直在看 {self.last_fresh:%H:%M:%S} 那张旧图" if self.last_fresh else "这次记录还一张新画面都没截到"
             front = self._query_front()
+            self.next_ask = tick + STALE_ASK_SECONDS
             why = {True: "Apex 在前台，多半是截屏卡住了（dxcam 不报错，一直给上一张）",
                    False: "Apex 现在不在前台（切到了别的窗口、屏幕一点没动时也会这样，不一定是卡住）",
                    None: "没看出 Apex 在不在前台"}[front]
             self.log(f"[{now:%H:%M:%S}] ⚠ 已经 {STALE_WARNING_MINUTES} 分钟没截到新画面，{old}：{why}")
-            if can_recover and front is True and tick - self.since >= STALE_RECOVER_MINUTES * 60:
+            if can_recover and front is True:
                 self.fg_stale_since = self.since
-                if self.resets == 0:
+                if tick - self.fg_stale_since >= STALE_RECOVER_MINUTES * 60:
                     self.resets = 1
+                    self.fg_stale_since = tick
                     self.next_recover = tick + STALE_ESCALATE_MINUTES * 60
                     return "reset"
-            self.fg_stale_since = None
-            self.next_recover = None
+                self.next_recover = self.fg_stale_since + STALE_RECOVER_MINUTES * 60
+                return None
+            self._clear_fg_stale()
             return None
-        if not can_recover or self.next_recover is None or tick < self.next_recover:
+        if not can_recover:
             return None
+        window = self._recover_window()
+        due = self.fg_stale_since is not None and tick - self.fg_stale_since >= window
+        if not due and self.next_ask is not None and tick < self.next_ask:
+            return None
+        self.next_ask = tick + STALE_ASK_SECONDS
         front = self._query_front()
-        if front is True:
-            self.next_recover = tick + STALE_ESCALATE_MINUTES * 60
-            if self.resets == 0:
-                self.resets = 1
-                return "reset"
-            return "restart"
-        # 此处有意为之 切后台或无法确认前台时清零等待计时 防止后台静止画面触发重启
-        self.fg_stale_since = None
-        self.next_recover = None
-        return None
+        if front is not True:
+            # 此处有意为之 非前台或未知时只清零前台起算计时 保留低频节流探测防止状态机永久自锁
+            self._clear_fg_stale()
+            return None
+        if self.fg_stale_since is None:
+            self.fg_stale_since = tick
+            self.next_recover = tick + window
+            return None
+        if not due:
+            return None
+        self.fg_stale_since = tick
+        self.next_recover = tick + STALE_ESCALATE_MINUTES * 60
+        if self.resets == 0:
+            self.resets = 1
+            return "reset"
+        return "restart"
 
 
 def _format_no_screen_snapshot(camera_label, frames, stale_count, black_count, look_screen=None, read_mode=None):
@@ -805,12 +829,18 @@ def _format_no_screen_snapshot(camera_label, frames, stale_count, black_count, l
         size_str = f"{game_size[0]}×{game_size[1]}" if game_size else "未知尺寸"
         fills = screen.get("fills")
         fill_str = "已铺满" if fills is True else ("未铺满" if fills is False else "未知铺满")
-        offset = screen.get("offset")
+        offset = screen.get("game_offset")
+        if offset is None:
+            offset = screen.get("offset")
         if offset is None:
             rect = screen.get("client_rect")
             if isinstance(rect, (tuple, list)) and len(rect) >= 2:
                 offset = (rect[0], rect[1])
-        offset_str = f"，偏移({offset[0]},{offset[1]})" if offset and tuple(offset) != (0, 0) else ""
+        offset_str = (
+            f"，偏移({offset[0]},{offset[1]})"
+            if isinstance(offset, (tuple, list)) and len(offset) >= 2 and tuple(offset[:2]) != (0, 0)
+            else ""
+        )
         parts.append(f"窗口:{where} {size_str}（{fill_str}{offset_str}）")
     else:
         parts.append("窗口:未读到")
