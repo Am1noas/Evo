@@ -152,6 +152,9 @@ TESTS["设置页的收支公示（什么时候下载、卡片、tools/finance.py
 TESTS["异步卡片原位重试（截图统计、收支公示、六维图、更新日志；无 Node.js 时跳过脚本运行）"] = "test_async_card_retry"
 TESTS["找以前的战绩（新的数据文件夹没有战绩时找这台电脑上以前的、顶部问一次要不要接着用）"] = "test_old_data"
 TESTS["全站顶部浮动 Toast 与设置页开关无刷新切换（新提示下挤、3s/5s 填色倒计时、悬停暂停与解除跳顶）"] = "test_floating_toast"
+TESTS["双视角复盘分享包（脱敏打包、安全解包、版本升级引导、播放页弹窗与接口）"] = "test_recording_share_pack"
+TESTS["虚拟局域网直连双视角复盘（网卡分类、邀请码、TLS指纹固定、双向边传边播、面板接口与账号撤销）"] = "test_recording_duo_vlan"
+TESTS["双视角分段 fMP4 硬件转码（1.6s+6.4s 网格、4 档码率、独立游戏轨校验与槽位等待）"] = "test_recording_room_media"
 
 
 CORE_MODEL_MODULES = frozenset({
@@ -165,7 +168,11 @@ CORE_MODEL_MODULES = frozenset({
     "ui_calibration",  # 包括 page_calibrate 和大厅、经验值页、对局界面的校准模块
 })
 RECORDING_MODULES = frozenset({
-    "recorder", "match_recording", "highlights", "obs_control", "obs_engine", "panel_recordings", "recording_accounts", "recording_waveform",
+    "recording_alignment", "recording_alignment_media", "recording_matching", "recording_duo_ext", "recording_share_pack",
+    "recording_room_media", "recording_duo_vlan", "recording_duo_vlan_net", "recording_duo_vlan_stream",
+    "recording_duo_vlan_host", "recording_duo_vlan_guest",
+    "recorder", "match_recording", "highlights", "obs_control", "obs_engine", "panel_duo", "panel_duo_pack", "panel_duo_vlan",
+    "panel_recordings", "recording_accounts", "recording_waveform",
 })
 SMOKE_REPLAY = "test_simplified_pubs"  # 最短的一组整局重放（约 17 秒）：看记录程序带着改过的录像代码照样跑得通
 FAKE_GAME_MODEL = {"run_collect", "FakeCamera", "FakeClock", "shot", "load", "SHOTS", "screen_ready", "MissingShots",

@@ -76,8 +76,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
-from flask import (Blueprint, Response, abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file,
-                   session, url_for)
+from flask import (Blueprint, Response, abort, current_app, flash, g, jsonify, redirect,
+                   render_template, request, send_file, session, url_for)
 from werkzeug.http import http_date, parse_date, parse_etags
 
 import account_store
@@ -88,6 +88,9 @@ import highlights
 import modes
 import obs_control
 import obs_engine
+import panel_duo
+import panel_duo_pack
+import panel_duo_vlan
 import paths
 import recorder
 import recording_accounts
@@ -102,6 +105,25 @@ from paths import DATA_DIR, EXE_DIR, local_absolute
 log = logging.getLogger("evo")
 
 bp = Blueprint("recordings", __name__)
+panel_duo.register(bp)
+panel_duo_pack.register(bp)
+stop_share_pack = panel_duo_pack.stop_share_pack
+DUO_PICK_FILTERS = panel_duo.DUO_PICK_FILTERS
+_duo_full = panel_duo._duo_full
+_duo_clips = panel_duo._duo_clips
+_duo_scope = panel_duo._duo_scope
+_duo_file = panel_duo._duo_file
+_duo_version = panel_duo._duo_version
+stop_duo_alignment = panel_duo.stop_duo_alignment
+panel_duo_vlan.register(bp)
+stop_duo_vlan = panel_duo_vlan.stop_duo_vlan
+_vlan_manager = panel_duo_vlan._vlan_manager
+
+
+def __getattr__(name):
+    if name == "_duo_job":
+        return panel_duo._duo_job
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 EVENTS = {  # 事件 → (显示名, 样式)：颜色以外还写着名字（时间轴上悬停、下面的列表），不只靠颜色分
     "knocked": ("倒地", "ev-knocked"),
     "revived": ("被扶起", "ev-revived"),
@@ -322,8 +344,10 @@ def when_text(dt):
 def _started(video, meta, mtime=None):
     if meta.get("started"):
         try:
-            return datetime.fromisoformat(meta["started"])
-        except ValueError:
+            started = datetime.fromisoformat(meta["started"])
+            # 战绩和旧录像使用本机时间。列表排序和关联不能混用两种 datetime。
+            return started.astimezone().replace(tzinfo=None) if started.tzinfo else started
+        except (ValueError, TypeError, OverflowError, OSError):
             pass
     try:
         return datetime.strptime(video.stem[:17], "%Y-%m-%d_%H%M%S")
@@ -404,6 +428,8 @@ def load(video, *, video_stat=None, thumb_mtime=None):
         "sidecar_account": recording_accounts.extract_sidecar_account(meta), "match_account": None,
         "sidecar_stat": sidecar_stat, "full_path": full,
         "protect_group": protect_group, "is_edit": is_edit,
+        "duo_full": _duo_full(video, meta), "duo_stamp": (st.st_size, st.st_mtime_ns, sidecar_stat),
+        "duo_highlights": meta.get(highlights.MODE_KEY) == "highlights" or match_meta.get(highlights.MODE_KEY) == "highlights",
         "thumb_mtime": thumb_mtime, "thumb_url": _thumb_url(rid, thumb_mtime),
         "clip": clip, "group": group,
     }
@@ -801,7 +827,7 @@ def _fast_account_context():
     return stamp, resolver, view.get("account_id"), iso
 
 
-def _video_visible_fast(path):
+def _video_visible_fast(path, *, allow_unowned=True):
     """单文件快速权限复核 供缩略图与视频流高频路由使用 未归属非外部录像放行便于 unowned 查看"""
     if path is None:
         return False
@@ -812,7 +838,7 @@ def _video_visible_fast(path):
     if foreign:
         return False
     if acct_id is None:
-        return True
+        return allow_unowned or target_id is None
     return target_id is None or acct_id == target_id
 
 
@@ -1233,6 +1259,7 @@ def watch():
                            saved_auto=any(not c["clip"]["edit"] for c in clips),
                            edit=edit_view(video, item),
                            merge_max=highlights.EDIT_MAX_PIECES,
+                           **panel_duo_pack.watch_duo_context(video, item),
                            clip_note=note if isinstance(note, dict) else None)
 
 
@@ -1460,7 +1487,10 @@ def _stream_video_file(path, *, mimetype="video/mp4", cache_control="private, ma
 
 @bp.route("/recordings/video")
 def video():
-    path = resolve(request.args.get("v"))
+    rid = request.args.get("v")
+    if request.args.get("duo") == "1":
+        return panel_duo.serve_duo_video(rid)
+    path = resolve(rid)
     if path is None or not _video_visible_fast(path):
         abort(404)
     return _stream_video_file(path)
