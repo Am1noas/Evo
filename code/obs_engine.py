@@ -2221,7 +2221,7 @@ class RecordingCheck(threading.Thread):
         import game_window
 
         watch, load, recording = None, "", False
-        lost_focus, notes = False, []
+        saw_in_front, saw_out_of_front, notes = False, False, []
         try:
             ffmpeg = recorder.find_ffmpeg(self.data_dir)
             if not ffmpeg:
@@ -2255,12 +2255,15 @@ class RecordingCheck(threading.Thread):
             watch.start()
             while not rec.lost and not self._stop_requested.wait(1):
                 rec.poll()
-                if apex_pid and not lost_focus:
+                if apex_pid and not saw_in_front:
                     try:
-                        if game_window.game_in_front() is False:
-                            lost_focus = True
+                        in_front = game_window.game_in_front()
                     except Exception:  # noqa: BLE001  只读前台检测异常按未知处理
-                        pass
+                        in_front = None
+                    if in_front is True:
+                        saw_in_front = True
+                    elif in_front is False:
+                        saw_out_of_front = True
             with self._control:
                 self.state = "saving"
                 keep = self._keep
@@ -2279,8 +2282,8 @@ class RecordingCheck(threading.Thread):
                 notes.append("⚠ 窗口采集因游戏勾选「以管理员身份运行」已回退整屏，请取消游戏管理员兼容选项")
             elif fallback_reason == "window_empty":
                 notes.append("⚠ 只抓游戏窗口未出画面，本次已自动回退整屏录制")
-            if lost_focus:
-                notes.append("⚠ 试录期间游戏曾切出前台，画面可能录到了桌面，建议切回游戏前台重新试录")
+            if getattr(rec, "capture_mode", None) == "monitor" and saw_out_of_front and not saw_in_front:
+                notes.append("⚠ 试录期间游戏未处于前台，画面可能录到了桌面，建议切回游戏前台重新试录")
             if notes:
                 self.summary = f"{self.summary} · {'；'.join(notes)}"
             self.path = video
