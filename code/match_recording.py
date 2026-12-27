@@ -823,8 +823,9 @@ class MatchRecorder:
         if top is not None and top is not self.top:
             self.top = top
             self._hud_change()
-            if frame is not None:  # InMatchWatcher 刚存了一块右上角（自己的界面、右上角变了）：看击杀那一行变没变
-                self._watch_kp(in_match.hud, in_match.hud.kp_snip(frame))
+        # 录像单独检查击杀栏。没认出头像时战绩缓存不会更新，仍可留下击杀和助攻的时间点。
+        if frame is not None and (in_match.saw_start or in_match.pending):
+            self._watch_kp(in_match.hud, in_match.hud.kp_snip(frame))
         if in_match.legend is not None:
             self.legend_name = in_match.hud.legends.name(in_match.legend)
 
