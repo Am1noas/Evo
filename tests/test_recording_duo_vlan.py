@@ -96,7 +96,7 @@ def _raw_pinned_request(ip: str, port: int, fingerprint: str, method: str, path:
 
 
 def _vlan_temp_dirs(prefix: str = "evo-duo-vlan-host-") -> set[Path]:
-    return set(Path(tempfile.gettempdir()).glob(f"{prefix}*"))
+    return {p.resolve() for p in Path(tempfile.gettempdir()).glob(f"{prefix}*")}
 
 
 def _clean_raw_meta(started: datetime | None = None) -> dict:
@@ -129,7 +129,7 @@ def _clean_raw_meta(started: datetime | None = None) -> dict:
 
 class VlanUnitTests(unittest.TestCase):
     def setUp(self):
-        self.work = Path(tempfile.mkdtemp(prefix="evo-vlan-unit-"))
+        self.work = Path(tempfile.mkdtemp(prefix="evo-vlan-unit-")).resolve()
         self.addCleanup(shutil.rmtree, self.work, ignore_errors=True)
 
     def test_modular_split_and_light_imports(self):
@@ -319,7 +319,7 @@ class VlanUnitTests(unittest.TestCase):
             patch.object(highlights, "keyframe_times", return_value=[]),
         ):
             prepared = vlan.prepare_vlan_clip(clip_path, _clean_raw_meta(), start=0.0, length=90.0, quality="lossless")
-        self.assertEqual(prepared["path"], clip_path)
+        self.assertEqual(prepared["path"].resolve(), clip_path.resolve())
         self.assertIsNone(prepared["cleanup"])
         self.assertIs(prepared["has_meta"], True)
         self.assertEqual(prepared["duration"], 90.0)
@@ -330,7 +330,7 @@ class VlanUnitTests(unittest.TestCase):
 
 class VlanTlsEndToEndTests(unittest.TestCase):
     def setUp(self):
-        self.work = Path(tempfile.mkdtemp(prefix="evo-vlan-e2e-"))
+        self.work = Path(tempfile.mkdtemp(prefix="evo-vlan-e2e-")).resolve()
         self.addCleanup(shutil.rmtree, self.work, ignore_errors=True)
         self._sessions = []
         self.addCleanup(self._close_all)
@@ -488,9 +488,9 @@ class VlanTlsEndToEndTests(unittest.TestCase):
 
         # 房主暂存访客视频在系统 TEMP 下 不在 Evo 录像目录内 字节完全一致
         stored_host, stored_guest = host.get_local_paths()
-        self.assertEqual(stored_host, host_mp4)
+        self.assertEqual(stored_host.resolve(), host_mp4.resolve())
         self.assertIsNotNone(stored_guest)
-        host_tmp_dir = stored_guest.parent
+        host_tmp_dir = stored_guest.parent.resolve()
         self.assertTrue(host_tmp_dir.name.startswith("evo-duo-vlan-host-"))
         self.assertNotIn(os.path.normcase(str(panel_recordings.folder())), os.path.normcase(str(stored_guest)))
         self.assertEqual(stored_guest.read_bytes(), guest_bytes)
@@ -656,7 +656,7 @@ class VlanTlsEndToEndTests(unittest.TestCase):
 
 class VlanPanelApiTests(unittest.TestCase):
     def setUp(self):
-        self.work = Path(tempfile.mkdtemp(prefix="evo-vlan-panel-"))
+        self.work = Path(tempfile.mkdtemp(prefix="evo-vlan-panel-")).resolve()
         self.db = self.work / "evo.db"
         self.conn = storage.connect(self.db)
         self.old_db = panel_app.app.config.get("DB")
