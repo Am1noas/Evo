@@ -206,8 +206,9 @@ class StatusLogTest(unittest.TestCase):
         jobs = []
         with TemporaryDirectory() as tmp, mock.patch.object(match_recording.recorder, "find_ffmpeg", return_value=None), \
                 mock.patch.object(match_recording.recorder, "enforce_limit"):
-            path = Path(tmp) / "fake.mp4"
-            path.touch()
+            path = Path(tmp) / "recordings" / "fake.mp4"
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"video")
 
             def factory(ffmpeg, options, out_dir, *, log, rules):
                 def finish(_info):
@@ -224,8 +225,8 @@ class StatusLogTest(unittest.TestCase):
             jobs.pop()()
             self.frame("match_start")
             recorder._drain_start()
-            snip = match_recording.snip_from({"map": {"sx": 1}, "box": [], "base": [], "x0": 0, "y0": 0},
-                                             match_recording.np.zeros((1, 1)))
+            image = match_recording.np.zeros((12, 12, 3), dtype=match_recording.np.uint8)
+            snip = match_recording.Snip(image, [0, 0, 12, 12], [12, 12])
             recorder.kp_snips = [(0, snip)]
             recorder._finish()
             self.tracker.before_next_match()

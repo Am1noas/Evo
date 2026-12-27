@@ -44,11 +44,14 @@
 
 import inspect
 import json
+import math
 import os
 import re
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import numpy as np
 
@@ -165,8 +168,94 @@ def snip_from(state, img):
     snip = Snip.__new__(Snip)
     snip.map, snip.sx, snip.box, snip.base = mapping, mapping.sx, state["box"], state["base"]
     snip.x0, snip.y0, snip.img = state["x0"], state["y0"], img
+    snip.regions = {}
     snip._thumb = None  # 不走 __init__，缓存的缩略图也要补上，不然调 thumb() 会报错
     return snip
+
+
+def _number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _pending_snip(state, img):
+    """只还原能交给 HUD 读取的小图，不能把坏图当作没有击杀。"""
+    box, base, mapping = state["box"], state["base"], state["map"]
+    if (img.dtype != np.uint8 or img.ndim != 3 or img.shape[2] != 3 or not img.size
+            or len(box) != 4 or len(base) != 2 or not all(_number(v) for v in (*box, *base))
+            or min(*box[2:], *base) <= 0 or any(type(state[key]) is not int for key in ("x0", "y0"))
+            or not all(_number(mapping[key]) for key in ("x0", "y0", "dx", "dy", "sx", "sy"))
+            or min(mapping["sx"], mapping["sy"]) <= 0):
+        raise ValueError("小图或坐标无效")
+    return state["t"], snip_from(state, img)
+
+
+def _check_pending(meta, recording_rules):
+    """缓存里既有识别进度也有删片条件。字段损坏时跳过整项，不用默认值猜。"""
+    values, snips = meta["values"], meta["snips"]
+    picked, rules = meta["keep_only"], meta.get("keep_rules")
+    if (type(meta["version"]) is not int or meta["version"] != 1
+            or not isinstance(values, list) or not isinstance(snips, list)
+            or len(values) + len(snips) > MAX_PENDING_SNIPS
+            or not _number(meta["limit"]) or meta["limit"] <= 0
+            or (meta["ffmpeg"] is not None and not isinstance(meta["ffmpeg"], str))):
+        raise ValueError("缓存格式无效")
+    if picked is not None:
+        if (not picked or rules is not None
+                or picked != highlights.choices({highlights.CHOICES_KEY: picked}, recording_rules)
+                or any(type(v["on"]) is not bool or not _number(v["before"]) or not _number(v["after"])
+                       for v in picked.values())):
+            raise ValueError("高光设置无效")
+    if rules is not None and (rules != highlights.keep_rules({highlights.KEEP_RULES_KEY: rules})
+                              or rules["enabled"] is not True or type(rules["min_kills"]) is not int):
+        raise ValueError("整局保留条件无效")
+    check = meta.get("highlight_check", {})
+    if (not isinstance(check, dict) or not isinstance(check.get("counts", {}), dict)
+            or not isinstance(check.get("kp_trimmed", False), bool)
+            or any(not isinstance(check.get(key, ""), str) for key in ("gap", "ambiguous"))
+            or any(type(v) is not int or v < 0 for v in check.get("counts", {}).values())
+            or not values and not snips and not ("highlight_check" in meta and (picked or rules))):
+        raise ValueError("缺少有效的识别记录")
+    for _, counts in values:
+        if (not isinstance(counts, dict) or set(counts) - COUNTERS.keys()
+                or any(v is not None and (type(v) is not int or v < 0) for v in counts.values())):
+            raise ValueError("击杀或助攻数无效")
+    times = [t for t, _ in values] + [s["t"] for s in snips]
+    if any(not _number(t) or t < 0 for t in times):
+        raise ValueError("采样时间无效")
+
+
+def _pending_video(meta, cache, current):
+    """只认缓存同名的整局 MP4。换过保存位置时，再用录像旁的描述核对原目录。"""
+    video, root = Path(meta["path"]), Path(meta["out_dir"])
+    if (not root.is_absolute() or ".." in video.parts or not recorder.PATH_COMPONENT.fullmatch(video.name)
+            or video.name != cache.stem + ".mp4" or highlights.root(video) != root
+            or video.parent.name.lower() == recorder.HIGHLIGHT_DIR
+            or (root != current and (root.drive.startswith("\\\\") or not recorder.MONTH_DIR.fullmatch(video.stem[:7])))
+            or video.resolve() != video or video.with_suffix(".json").is_symlink()
+            or highlights.folder(video).resolve() != highlights.folder(video)):
+        raise ValueError("录像路径不匹配")
+    if not video.is_file():
+        if not root.is_dir():
+            raise OSError("录像目录暂时不可用")
+        return None
+    try:
+        sidecar = json.loads(video.with_suffix(".json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if root != current or meta["keep_only"] is not None or meta.get("keep_rules") is not None:
+            raise ValueError("缺少录像描述")
+        return video
+    if (sidecar.get("video", video.name) != video.name or highlights.is_clip(sidecar)
+            or not isinstance(sidecar.get("events"), list)
+            or not all(_number(e.get("t")) for e in sidecar["events"])
+            or not isinstance(sidecar.get("obs") or {}, dict)
+            or not _number(sidecar.get("duration") or 0)
+            or not _number(sidecar.get("first_frame", 0))):
+        raise ValueError("录像描述不匹配")
+    if root != current or ("started" in sidecar and re.match(r"\d{4}-\d{2}-\d{2}_\d{6}", video.stem)):
+        started = datetime.fromisoformat(sidecar["started"])
+        if sidecar["video"] != video.name or not video.stem.startswith(started.strftime("%Y-%m-%d_%H%M%S")):
+            raise ValueError("无法核对录像的归属")
+    return video
 
 
 def apex_pid():
@@ -929,9 +1018,10 @@ class MatchRecorder:
         self.pending.pop(0)
         if not self.pending:
             self._pending_trimmed_logged = False
-        self._drop_saved(job)
-        if job["path"] is None or not Path(job["path"]).exists():  # MP4 没拼成，或者玩家已经在录像页删了
+        if not self._video_available(job):
             return
+        if not self._drop_saved(job):
+            return  # 持久化任务还在，不能重复写事件或清理录像
         events, said = [], []
         for key, (kind, label) in COUNTERS.items():
             found = count_events([(t, value.get(key)) for t, value in job["values"]], self.rules["kills"]["max_jump"])
@@ -972,15 +1062,25 @@ class MatchRecorder:
     # ---------- 停止记录时没读完的：存到硬盘上，下次接着读 ----------
 
     def _pending_dir(self):
-        return self.data_dir / PENDING_DIR
+        folder = self.data_dir / PENDING_DIR
+        if folder.is_symlink() or folder.is_junction():
+            raise OSError("录像缓存目录不能是链接")
+        return folder
+
+    def _video_available(self, job):
+        """录像盘可能临时脱机。已有缓存留给下次加载时核对，不能连累其他局。"""
+        try:
+            return job["path"] is not None and Path(job["path"]).is_file()
+        except OSError as e:
+            self.log(f"录像：暂时无法访问原片（{e}），跳过这一局")
+            return False
 
     def _save_pending(self):
         """还没读完击杀的几局存到 recording_pending（每局一个 .npz：没读的那几块图、已经读出来的、剪高光要的设置），
         下次记录时 _load_pending 读回来，回到大厅接着读、接着剪。MP4 没拼成的、不是 Snip 的（测试）不存。"""
         saved = 0
         for job in self.pending:
-            if job["path"] is None or not job["finished"].is_set() or not Path(job["path"]).exists():
-                self._drop_saved(job)
+            if not job["finished"].is_set() or not self._video_available(job):
                 continue
             rest = job["snips"][job["next"]:]
             states = [snip_state(snip) for _, snip in rest]
@@ -992,15 +1092,17 @@ class MatchRecorder:
                     "limit": job["limit"], "values": [[t, v] for t, v in job["values"]],
                     "match_tag": job.get("match_tag"),
                     "snips": [{"t": t, **s} for (t, _), s in zip(rest, states)]}
-            target = self._pending_dir() / (Path(job["path"]).stem + ".npz")
             try:
+                target = self._pending_dir() / (Path(job["path"]).stem + ".npz")
                 target.parent.mkdir(parents=True, exist_ok=True)
-                part = target.with_name(target.name + ".part")
-                with open(part, "wb") as f:  # 给文件对象：np.savez 不会自己在名字后面加 .npz
+                with NamedTemporaryFile(dir=target.parent, suffix=".part", delete_on_close=False) as f:
                     np.savez_compressed(f, meta=np.array(json.dumps(meta, ensure_ascii=False)),
                                         **{f"img{i}": snip.img for i, (_, snip) in enumerate(rest)})
-                os.replace(part, target)
+                    f.close()
+                    os.replace(f.name, target)
                 saved += 1
+            except (TypeError, ValueError, OverflowError, RuntimeError) as e:
+                self.log(f"录像：这一局的击杀缓存打包失败（{type(e).__name__}），保留原片")
             except OSError as e:
                 _tagged(self.log, job.get("match_tag"))(f"录像：没读完的击杀存不下（{e}），这一局的高光不剪了")
         if saved:
@@ -1009,20 +1111,49 @@ class MatchRecorder:
 
     def _load_pending(self):
         """上次停止记录时没读完的几局（_save_pending 存的）放回 pending 最前面。录像已经删了的、读不了的文件删掉。"""
-        folder = self._pending_dir()
-        files = sorted(folder.glob("*.npz")) if folder.is_dir() else []
+        try:
+            files = sorted(self._pending_dir().glob("*.npz"))
+        except OSError as e:
+            self.log(f"录像：上次没读完的击杀暂时读不回来（{e}），保留原片")
+            return
+        if not files:
+            return
+        try:
+            settings = self.settings()
+            current = Path(settings.get("recording_dir") or self.data_dir / "recordings").resolve()
+            limit = float(settings.get("recording_limit_gb", DEFAULT_LIMIT_GB)) * 2 ** 30
+            if not math.isfinite(limit) or limit <= 0:
+                raise ValueError("录像空间上限无效")
+            ffmpeg = recorder.find_ffmpeg(self.data_dir)
+            self.rules = self.rules or recorder.load_rules()
+        except (OSError, ValueError, TypeError) as e:
+            self.log(f"录像：暂时无法恢复击杀缓存（{e}），保留原片和缓存")
+            return
         for f in files:
             try:
+                if f.is_symlink() or not f.is_file():
+                    continue
                 with np.load(f, allow_pickle=False) as data:
                     meta = json.loads(data["meta"].item())
-                    snips = [(s["t"], snip_from(s, data[f"img{i}"])) for i, s in enumerate(meta["snips"])]
-            except (OSError, ValueError, KeyError, TypeError) as e:
-                self.log(f"录像：上次没读完的击杀读不回来（{f.name}：{e}），删掉")
-                f.unlink(missing_ok=True)
+                    _check_pending(meta, self.rules)
+                    path = _pending_video(meta, f, current)
+                    if path is not None:
+                        snips = [_pending_snip(s, data[f"img{i}"]) for i, s in enumerate(meta["snips"])]
+                if path is None:  # 玩家在录像页删了。先退出 np.load 再清理缓存。
+                    self._drop_saved({"saved": f})
+                    continue
+                # 不从缓存决定执行哪个程序或清理多少磁盘空间。
+                meta["ffmpeg"] = ffmpeg
+                meta["limit"] = limit
+                if Path(meta["out_dir"]) != current:
+                    # 已更换保存位置，旧目录只补标事件，不能授权剪删或清理任一录像库。
+                    meta["keep_only"] = meta["keep_rules"] = None
+            except OSError as e:
+                self.log(f"录像：暂时读不了缓存（{f.name}：{e}），保留原片和缓存")
                 continue
-            path = Path(meta["path"])
-            if not path.exists():  # 玩家在录像页删了
-                f.unlink(missing_ok=True)
+            except Exception as e:  # noqa: BLE001 空文件、损坏的压缩包和字段错误都不能中断下一局
+                self.log(f"录像：跳过损坏的击杀缓存（{f.name}：{type(e).__name__}），保留原片")
+                self._drop_saved({"saved": f})
                 continue
             finished = threading.Event()
             finished.set()
@@ -1032,7 +1163,6 @@ class MatchRecorder:
                                  "out_dir": Path(meta["out_dir"]), "limit": meta["limit"], "saved": f,
                                  "match_tag": meta.get("match_tag")})
         if self.pending:
-            self.rules = self.rules or recorder.load_rules()
             self._trim_pending()
             self.log(f"录像：上次还有 {len(self.pending)} 局的击杀没读完，回到大厅时接着读")
 
@@ -1067,8 +1197,13 @@ class MatchRecorder:
 
     def _drop_saved(self, job):
         if job.get("saved"):
-            Path(job["saved"]).unlink(missing_ok=True)
+            try:
+                Path(job["saved"]).unlink(missing_ok=True)
+            except OSError as e:
+                self.log(f"录像：清理击杀缓存失败（{e}），保留原片")
+                return False
             job["saved"] = None
+        return True
 
     def _apply_retention(self, job, log):
         """拼好即处理与回大厅补读共用同一入口。先判断留片，再检查目录容量。"""
