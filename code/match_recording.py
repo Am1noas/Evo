@@ -914,17 +914,18 @@ class MatchRecorder:
             if found:
                 said.append(f"{len(found)} 次{label}")
         marked = True
+        log = self.log
         if events:
-            marked = add_events(job["path"], events, log=self.log)
+            marked = add_events(job["path"], events, log=log)
             if marked:
-                self.log(f"录像：标上了 {'、'.join(said)}（读了 {len(job['values'])} 块右上角）")
+                log(f"录像：标上了 {'、'.join(said)}（读了 {len(job['values'])} 块右上角）")
         if not marked:
             # 事件没写进 .json：这时候**不能**剪高光、也不能按条件删整局——这两步都读硬盘上的 .json，
             # 里面没有击杀/助攻，这一局会被当成"没满足条件"整局删掉（复核 2026-12-06）。整局留着，
             # 下次清理还有机会（.json 在，事件就没有）。
-            self.log("录像：事件没写进 .json，这一局先不剪高光、也不按条件删（整局留着）")
+            log("录像：事件没写进 .json，这一局先不剪高光、也不按条件删（整局留着）")
         elif job["keep_only"] is not None:  # 只录高光：击杀、助攻都标上了，现在剪（几秒，放后台）
-            self._background(lambda: self._keep_only(job), "录像剪高光")
+            self._background(lambda: self._apply_retention(job, log), "录像剪高光")
         elif job.get("keep_rules") is not None:  # 整局按条件保留：击杀、助攻读完以后看留不留
             # value 是 read_kp 一块的结果 {kills, assists}：读不出时该项是 None，整块出错时是 {}。
             # 已经读到满足条件的（吃鸡、击杀达标、击倒、助攻）就直接按 .json 里的事件判，不用管个别读不出的块；
@@ -939,9 +940,9 @@ class MatchRecorder:
                     for _, value in job["values"]
                 )
             if unsure:
-                self.log("录像：这一局有几次击杀 / 助攻没读出来，保留条件判断不了，整局留着")
+                log("录像：这一局有几次击杀 / 助攻没读出来，保留条件判断不了，整局留着")
             else:
-                self._background(lambda: self._prune_unmatched(job), "录像按条件清理")
+                self._background(lambda: self._apply_retention(job, log), "录像按条件清理")
 
     # ---------- 停止记录时没读完的：存到硬盘上，下次接着读 ----------
 
@@ -1042,12 +1043,13 @@ class MatchRecorder:
             Path(job["saved"]).unlink(missing_ok=True)
             job["saved"] = None
 
-    def _keep_only(self, job):
-        highlights.keep_only(job["ffmpeg"], job["path"], job["keep_only"], log=self.log)
-        recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
-
-    def _prune_unmatched(self, job):
-        highlights.prune_unmatched(job["path"], job["keep_rules"], log=self.log)
+    def _apply_retention(self, job, log):
+        """拼好即处理与回大厅补读共用同一入口。先判断留片，再检查目录容量。"""
+        picked, rules = job["keep_only"], job.get("keep_rules")
+        if picked is not None:
+            highlights.keep_only(job["ffmpeg"], job["path"], picked, log=log)
+        elif rules is not None:
+            highlights.prune_unmatched(job["path"], rules, log=log)
         recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
 
     def _finish(self):
@@ -1103,7 +1105,8 @@ class MatchRecorder:
                "keep_only": self.keep_only, "keep_rules": self.keep_rules, "ffmpeg": getattr(rec, "ffmpeg", None),
                "out_dir": rec.out_dir, "limit": self.limit}
         self.kp_last = {}
-        if job["snips"]:
+        pending = bool(snips)
+        if pending:
             self.pending.append(job)
             self._trim_pending()
 
@@ -1112,11 +1115,10 @@ class MatchRecorder:
                 self._wait_poll()
                 job["path"] = path = rec.finish(info)
                 if path is not None:
-                    if job["keep_only"] is not None and not job["snips"]:  # 只录高光、没有要读的击杀：拼好就剪
-                        highlights.keep_only(job["ffmpeg"], path, job["keep_only"], log=self.log)
-                    elif job["keep_rules"] is not None and not job["snips"]:  # 整局按条件保留、没有要读的击杀：拼好就判
-                        highlights.prune_unmatched(path, job["keep_rules"], log=self.log)
-                    recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
+                    if pending:
+                        recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
+                    else:
+                        self._apply_retention(job, self.log)
             finally:
                 job["finished"].set()
 
