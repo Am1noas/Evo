@@ -1999,8 +1999,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                     screen_rois.clear()
                     roi_rev += 1
                     refresh_rois = True
-                checked_own = in_match.active
-                own_legend = hud.own_legend(frame) if checked_own else None
+                view = hud.player_view(frame) if in_match.active else None
+                own_legend = view[0] if view else None
                 hud_seen = hud_seen or own_legend is not None
                 context = (detector.lang, detector.locked, detector.choice, environment, roi_rev)
                 confirm_squad_out = False
@@ -2135,13 +2135,15 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 if left_results:
                     finish_hud_calibration()
                     hud_after_results = False
+                if squad_out_pending and view and view[1]:
+                    # 战绩还在等全队淘汰确认，录像从首帧就要排除观战，下一帧标签可能闪断。
+                    in_match.spectator_view = True
                 if not match_updated and not squad_out_pending:
-                    if checked_own:
-                        _guard_db(in_match.update, screen, frame, now, own_legend=own_legend)
-                    else:
-                        _guard_db(in_match.update, screen, frame, now)
+                    _guard_db(in_match.update, screen, frame, now, player_view=view)
                     if can_sample_hud and in_match.active:
                         sample_hud(frame, now, tick, game_ratio, bars)
+                # 这些帧不记新事件。观战残字的跟踪和录像的开录、收尾照常推进。
+                in_match.skip_highlight_frame = not feed.fresh or feed.dark or squad_out_pending
                 slow.lap("对局中的数据")
                 recording.update(screen, in_match, frame)  # 录像：一局开始开录、记事件（含中间那一行的'击倒'）、结束后在后台拼 MP4
                 slow.lap("录像")

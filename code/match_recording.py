@@ -213,6 +213,7 @@ class MatchRecorder:
         self.rec = None
         self.rules = None
         self.covered = None  # 已经录过（或正在录）的那一局：InMatchWatcher.started，或开局画面的 "start"
+        self.was_spectating = False  # 新横幅当帧，InMatchWatcher 已重置了上一局的观战状态
         self.state = None
         self.top = None  # 右上角最近一块（看它变没变）
         self.stop_at = None  # 这一局结束了：到这个时刻停
@@ -256,13 +257,18 @@ class MatchRecorder:
     # ---------- 记录程序调用的 ----------
 
     def update(self, screen, in_match, frame=None):
-        """frame：这一张截图（认"击倒"用；不给就不认）。"""
+        """frame：这一张截图，用于识别击倒、采集击杀栏。不给时只推进录像状态。"""
         tick = self.clock()
         self.hud = in_match.hud
+        # 观战后直接排下一局，可能没看到任何结算页。上一局还在等跳伞兜底时也要重新计时。
+        next_after_spectating = screen == "match_start" and self.was_spectating and not in_match.pending
+        self.was_spectating = in_match.spectator_view
+        if next_after_spectating:
+            self.covered = self.banner_at = None
         self._warm_up(screen, tick)
         self._drain_start()
         if self.rec is not None:
-            if screen == "match_start" and not self.genuine:  # 靶场里直接排进了一局：靶场那段收尾（不留），这一局重新开录
+            if screen == "match_start" and (not self.genuine or next_after_spectating or self.stop_at is not None):
                 self._finish()
             else:
                 self.genuine = self.genuine or in_match.saw_start or screen in END_SCREENS
@@ -277,19 +283,23 @@ class MatchRecorder:
             if self._new_match(screen, in_match):
                 self._start(in_match, screen)
             return
-        self._follow(screen, in_match, frame)
-        # 中间那一行的"击倒"只在不是成盒观战的时候记（成盒以后那是被观战的人的，见 should_watch_knock）；
-        # 成盒观战时也看一眼，只记住"那一行还在、在哪儿"：刚从成盒被复活时队友那一行要是还挂着，
-        # 不能当成新的一次记下来（下一张就到存活了，见 _track_knock）
-        if frame is not None and screen is None:
-            hud = in_match.hud
-            if should_watch_knock(in_match.state):
-                x = hud.knock(frame)
-                self._watch_knock(x, x is not None and hud.knock_assist(frame, x), hud.cfg.get("knock") or {}, tick)
-            else:
-                self._track_knock(hud.knock(frame), tick)
         if self.stop_at is not None and in_match.pending and in_match.active and screen is None:
             self.stop_at = None
+        # 整局没认出头像时没有成盒状态。观战仍要跟踪中央提示的位置，防止复活时把残字当新击倒。
+        sampling = (frame is not None and screen is None and in_match.active
+                    and not in_match.done and self.stop_at is None)
+        spectating = in_match.spectator_view or not should_watch_knock(in_match.state)
+        can_mark = sampling and not spectating and not in_match.skip_highlight_frame
+        self._follow(screen, in_match, frame if can_mark else None)
+        if sampling:
+            hud = in_match.hud
+            x = hud.knock(frame)
+            if spectating:
+                self._track_knock(x, tick)
+            elif can_mark:
+                self._watch_knock(x, x is not None and hud.knock_assist(frame, x), hud.cfg.get("knock") or {}, tick)
+            elif x is not None and x == self.knock_x:
+                self.knock_seen = tick  # 缓存帧只延续已出现的同一行，恢复后不重复记，也不丢掉助攻纠正机会
         if self.stop_at is None and (in_match.done or screen in END_SCREENS or screen == "lobby"):
             self.stop_at = tick + self.rules.get("tail_seconds", 3)
         if self.stop_at is not None:
