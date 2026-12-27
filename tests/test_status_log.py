@@ -206,7 +206,7 @@ class StatusLogTest(unittest.TestCase):
         jobs = []
         with TemporaryDirectory() as tmp, mock.patch.object(match_recording.recorder, "find_ffmpeg", return_value=None), \
                 mock.patch.object(match_recording.recorder, "enforce_limit"):
-            path = Path(tmp) / "recordings" / "fake.mp4"
+            path = Path(tmp).resolve() / "recordings" / "fake.mp4"
             path.parent.mkdir(exist_ok=True)
             path.write_bytes(b"video")
 
@@ -214,7 +214,7 @@ class StatusLogTest(unittest.TestCase):
                 def finish(_info):
                     log("录像收尾")
                     return path
-                return SimpleNamespace(out_dir=out_dir, start=lambda pid: log("录像开始"), finish=finish)
+                return SimpleNamespace(out_dir=Path(out_dir).resolve(), start=lambda pid: log("录像开始"), finish=finish)
 
             recorder = match_recording.MatchRecorder(self.logs.append, settings=lambda: {}, data_dir=tmp,
                                                      factory=factory, find_pid=lambda: None, match_tag=self.tracker.match_tag)

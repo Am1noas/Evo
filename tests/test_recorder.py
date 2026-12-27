@@ -1548,7 +1548,7 @@ def pending_recovery_checks(tmp):
     import match_recording as mr
 
     out, logs = {}, []
-    tmp = tmp / "recovery"
+    tmp = tmp.resolve() / "recovery"  # 模拟 ObsRecording 保存的绝对长路径，兼容 Windows 临时目录的短名
     data, root = tmp / "pending", tmp / "custom"
     folder = data / mr.PENDING_DIR
     folder.mkdir(parents=True)
@@ -1683,7 +1683,7 @@ def backlog_checks(tmp):
     import hud
     import match_recording
     out, logs, clock, calls = {}, [], [0.0], []
-    data = tmp / "backlog"
+    data = tmp.resolve() / "backlog"
     settings = {"recording_enabled": True, "recording_mode": "highlights", "recording_start": "select"}
     base = [1920, 1080]
     roi = [1500, 60, 120, 30]  # 击杀那一行里的一小块（基准坐标）
