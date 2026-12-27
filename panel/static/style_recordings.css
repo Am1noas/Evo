@@ -556,7 +556,8 @@ html:has(.rec-watch) .side-holiday-lights span { animation: none; }
 .rec-watch-soft-btn:hover { border-color: var(--muted); }
 .rec-watch-soft-btn:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
 
-.dialog.rec-share-dialog { width: min(560px, calc(100vw - 32px)); border-radius: 8px;
+/* 弹窗自己当容器 窄的时候按弹窗自身宽度排 不使用全局窗口媒体查询 */
+.dialog.rec-share-dialog { width: min(560px, calc(100vw - 32px)); container: share-dialog / inline-size; border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--card); color: var(--text); box-shadow: 0 16px 48px rgb(0 0 0 / 0.35); }
 [data-theme="light"] .dialog.rec-share-dialog { box-shadow: 0 12px 32px rgb(0 0 0 / 0.14); }
@@ -604,7 +605,7 @@ html:has(.rec-watch) .side-holiday-lights span { animation: none; }
 .rec-share-error { margin: 0; font-size: 13px; color: var(--bad); }
 .rec-share-actions { flex-wrap: wrap; gap: 8px; margin-top: 2px; }
 .rec-share-soft-btn { border-radius: 4px; }
-@media (max-width: 520px) {
+@container share-dialog (max-width: 520px) {
   .rec-share-slider-row { grid-template-columns: 72px minmax(80px, 1fr) 68px; }
   .rec-share-body { padding: 16px; }
 }

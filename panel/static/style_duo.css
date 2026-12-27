@@ -1,13 +1,7 @@
 /* 双视角复盘（tools/duo-review；recordings_duo.html、recording_duo.js）。由 style.css 引入。 */
-.wrap.duo-wrap {
-  max-width: 1360px;
-  padding: 20px 28px 36px;
-}
-
 .rec-duo {
   width: 100%;
   min-width: 0;
-  container: duo / inline-size;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -796,7 +790,7 @@
   padding: 10px 14px;
 }
 
-@container duo (max-width: 720px) {
+@container page (max-width: 720px) {
   .duo-pair {
     grid-template-columns: minmax(0, 1fr);
   }
