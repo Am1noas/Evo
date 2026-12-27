@@ -260,15 +260,17 @@ class MatchRecorder:
         """frame：这一张截图，用于识别击倒、采集击杀栏。不给时只推进录像状态。"""
         tick = self.clock()
         self.hud = in_match.hud
-        # 观战后直接排下一局，可能没看到任何结算页。上一局还在等跳伞兜底时也要重新计时。
-        next_after_spectating = screen == "match_start" and self.was_spectating and not in_match.pending
+        # 局内识别已在新横幅上交接了上局。同局横幅闪回时仍有 pending，不拆录像。
+        # 没认出本人但见过观战时，还要重置跳伞兜底的计时。
+        new_banner = (screen == "match_start" and (self.was_spectating or self.covered not in (None, BANNER))
+                      and not in_match.pending)
         self.was_spectating = in_match.spectator_view
-        if next_after_spectating:
+        if new_banner:
             self.covered = self.banner_at = None
         self._warm_up(screen, tick)
         self._drain_start()
         if self.rec is not None:
-            if screen == "match_start" and (not self.genuine or next_after_spectating or self.stop_at is not None):
+            if screen == "match_start" and (not self.genuine or new_banner or self.stop_at is not None):
                 self._finish()
             else:
                 self.genuine = self.genuine or in_match.saw_start or screen in END_SCREENS
