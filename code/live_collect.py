@@ -373,7 +373,8 @@ class SummaryWatcher:
         regions = {name: visit.get(name) for name in ("roi_overrides", "roi_ids", "roi_revision")}
         if visit["best"] is None or filled > visit["best"][0] or (
                 filled == visit["best"][0] and regions == visit["best_regions"]):
-            visit["best"], visit["best_regions"] = (filled, results, problems, frame.copy(), now), regions
+            frame = frame.copy()  # 脱离采集缓冲，下面存入补读队列时可以沿用
+            visit["best"], visit["best_regions"] = (filled, results, problems, frame, now), regions
         complete = all(values[k] is not None for k in KEY_FIELDS)
         # 除名次、小队总击杀以外的数字都读到了，且和上一次相同
         core = {k: v for k, v in values.items() if k not in LATE_FIELDS}
@@ -493,7 +494,7 @@ class SummaryWatcher:
             self.post.on_summary_mode(match_id, summary_mode, when)
         if champion:
             self.post.on_champion(when, SOURCE_SUMMARY)
-        self.later.append({"match_id": match_id, "frame": frame.copy(), "when": when,
+        self.later.append({"match_id": match_id, "frame": self._deferred_frame(frame), "when": when,
                            "memo": self.visit["memo"] if self.visit else {},
                            "roi_overrides": self.visit.get("roi_overrides") if self.visit else None,
                            "banner": "banner" in self.cfg and not champion})
@@ -592,6 +593,11 @@ class SummaryWatcher:
             self._record_roi_result(results, frame, False, count_failure=False)
         return True
 
+    def _deferred_frame(self, frame):
+        """只复用这次停留已复制的那一帧。读全时选用的帧不一定是此前读到项数最多的一帧。"""
+        best = self.visit and self.visit.get("best")
+        return frame if best and frame is best[3] else frame.copy()
+
     def _use_newer_frame(self, frame):
         """补全了同一局（_upgrade_if_same_page）：还没读的队友、名字改用补全时这一帧，先前那一帧留着补没读准的项。
         起因（2026-12-06，一位玩家 12-05 的日志）：没读全就切走时存下的那一帧上，左边队友的击杀/助攻/击倒没读准
@@ -600,7 +606,7 @@ class SummaryWatcher:
         只留两帧（这一帧和上一帧，2560×1440 的一帧约 11 MB），读完队友就丢；已经读过队友的局（回过大厅等）不再重读。"""
         for job in self.later:
             if job["match_id"] == self.last_saved_id:
-                job["fallback"], job["frame"] = job["frame"], frame.copy()
+                job["fallback"], job["frame"] = job["frame"], self._deferred_frame(frame)
                 if self.visit is not None:  # "捍卫者"那一块也按这一帧看：沿用这一次停留里读过的小块
                     job["memo"] = self.visit["memo"]
 
@@ -1052,7 +1058,7 @@ class ScreenWatcher:
         self.on_xp_official = None  # 每次停留最多反馈一次官方区域的 RP 校验结果
         self.xp_environment = None
         self.current = None  # 现在停在哪个画面（None = 都不是）
-        self.last = None  # 这个画面最近的一帧和时间，离开时存下来
+        self.last = None  # 离开时还要存或补读的末帧和时间
         self.frames = 0  # 在这个画面已经看到了几帧
         self.enter_path = None  # 进入这个画面时存的截图（没存为 None）
         self.placement = None  # 这一次停在淘汰画面读到的名次
@@ -1093,8 +1099,10 @@ class ScreenWatcher:
             self.current, self.frames, self.placement = screen, 0, None
             self._reset_xp()
         if screen is not None:
-            self.last = (frame.copy(), now)
             self.frames += 1
+            # 经验页可能要补读或报告校准结果。其他页仅在保留全部时存末帧，首帧进入时已存。
+            if screen == "xp" or (self.keep_all and self.frames > 1):
+                self.last = (frame.copy(), now)
         if screen == "xp":
             self._watch_xp(frame, now, calibrated_rois=calibrated_xp_rois)
         if screen == "match_start" and not self.post.info_complete():
@@ -1105,7 +1113,7 @@ class ScreenWatcher:
     def leave(self):
         """离开当前画面：存下最后一帧（保留全部时，只看到一帧的话进入时已经存过了；否则只存要读的经验值页）；
         如果是经验值页、这次停留还没读全，识别最后一帧（总结页正在读时先留着）。"""
-        if self.current is not None:
+        if self.current is not None and self.last is not None:
             last_frame, last_time = self.last
             path = self.enter_path
             read_last = self.current == "xp" and not self.xp_full
@@ -1126,6 +1134,7 @@ class ScreenWatcher:
                     self.on_xp_official(last_frame, self.xp_official_ok)
                 if self.xp_cal_ok is not None and self.xp_tried_ids and self.on_xp_profile is not None:
                     self.on_xp_profile(self.xp_tried_ids, self.xp_cal_ok, self.xp_tried_rev)
+            self.last = None
         self._read_held()
 
     def _watch_xp(self, frame, now, *, calibrated_rois=None):
