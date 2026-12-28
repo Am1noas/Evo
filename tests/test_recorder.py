@@ -646,6 +646,30 @@ def match_checks(tmp):
         joined is not None and joined.finished is not None and not joined.aborted)
     m.close()
 
+    # 没有观战和结算，局内识别已经交接给新横幅。跳伞阶段同一局横幅闪回不能切段。
+    for start in ("select", "drop"):
+        settings["recording_start"] = start
+        m, im = make(), FakeInMatch()
+        im.active = True
+        step(m, "match_start", im)
+        im.started, im.state = 1, "存活"
+        step(m, None, im)
+        step(m, "match_start", im, seconds=12)
+        first = m.rec
+        same = len(FakeRecording.made) == 1 and first is not None and first.finished is None
+        im.started, im.state = None, None  # InMatchWatcher 已对上一局执行 _end 和 _hand_over
+        step(m, "match_start", im, seconds=190)
+        step(m, "match_start", im)
+        at_banner = len(FakeRecording.made)
+        im.started, im.state = 2, "存活"
+        step(m, None, im)
+        out[f"本人直排（{start}）：横幅闪回不拆，交接新局后按原选项重新开录"] = (
+            same and first.finished is not None and not first.aborted
+            and at_banner == (2 if start == "select" else 1)
+            and len(FakeRecording.made) == 2 and m.rec is FakeRecording.made[1])
+        m.close()
+    settings["recording_start"] = "select"
+
     # 靶场里直接排进了一局（没回大厅）：靶场那段到此为止、不留，这一局从开局画面重新开录
     m, im = make(), FakeInMatch()
     im.started, im.active, im.state = 7, True, "存活"
