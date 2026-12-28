@@ -150,7 +150,8 @@ class KnockedDebounceTest(unittest.TestCase):
         watcher.hud.knock = lambda frame: frame[0]
         watcher.hud.knock_assist = lambda frame, x: frame[1]
         watcher.hud.kp_snip = lambda frame: frame
-        watcher.hud.kp_cells = lambda snip: {}
+        sampled = []
+        watcher.hud.kp_cells = lambda snip: sampled.append(snip[0]) or {}
         now = datetime(2026, 12, 17)
         tick = 0
         with TemporaryDirectory() as tmp:
@@ -182,6 +183,7 @@ class KnockedDebounceTest(unittest.TestCase):
             step(210, True, own="pathfinder")
             step(260, spectating=True)  # 已有正式状态，成盒和复活仍照常记录
             step(300, own="pathfinder")  # 复活当帧新位置可记
+            self.assertEqual(sampled, [100, 170, 210, 300])
             self.assertEqual([event["kind"] for event in made[0].events],
                              ["knock", "assist_knock", "dead", "respawned", "knock"])
             recorder.close()
