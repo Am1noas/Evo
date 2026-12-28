@@ -197,6 +197,78 @@ def catch_up_checks():
     return out
 
 
+def snapshot_checks():
+    """同一块采集缓冲反复写入，留给退出、补读的像素仍来自取样时。"""
+    out = {}
+    frame = OLD.copy()
+    cfg = {"screens": {s: {"label": s} for s in ("lobby", "champion", "xp", "eliminated")}}
+    post = mock.Mock()
+    screen = live_collect.ScreenWatcher(None, cfg, {}, {}, {}, post, DATA_DIR, lambda _: None, keep_all=False)
+    screen.update("lobby", frame, WHEN)
+    screen.update("lobby", frame, WHEN)
+    out["不留全部截图时大厅照常轮询，不留整图"] = (
+        screen.frames == 2 and screen.last is None and post.finish.call_count == 1)
+    tries = [{"placement": None, "raw": ""}, {"placement": 5, "score": 0.9}]
+    with mock.patch("live_collect.read_eliminated", side_effect=tries):
+        screen.update("eliminated", frame, WHEN)
+        screen.update("eliminated", frame, WHEN)
+    out["淘汰页像素相同也继续尝试读名次"] = post.on_eliminated.call_count == 1 and screen.placement == 5
+    screen.update("champion", frame, WHEN)
+    screen.update(None, None, WHEN)
+    out["没有末帧副本也正常记录冠军、离开页面"] = post.on_champion.call_count == 1 and screen.last is None
+
+    with mock.patch("live_collect._shot", return_value=True) as save:
+        screen.keep_all = True
+        screen.update("lobby", frame, WHEN)
+        screen.update("lobby", frame, WHEN)
+        frame.fill(2)
+        screen.update(None, None, WHEN)
+        out["保留全部时进入、离开各存一次，离开后释放末帧"] = (
+            save.call_count == 2 and np.array_equal(save.call_args.args[1], OLD) and screen.last is None)
+
+        screen.keep_all = False
+        screen.busy = lambda: True
+        with mock.patch.object(screen, "_watch_xp"):
+            screen.update("xp", frame, WHEN)
+        frame.fill(3)
+        screen.update(None, None, WHEN)
+        screen.busy = lambda: False
+        with mock.patch("live_collect.read_xp", return_value=({}, [])) as read_xp:
+            screen.update(None, None, WHEN)
+        out["经验页只见一帧，仍可在无图时补读原图"] = (
+            read_xp.call_count == 1 and np.array_equal(read_xp.call_args.args[1], NEW) and screen.held is None)
+
+    summary, conn, post, _ = watcher("deferred-copy")
+    readings = [(results(placement=None), ["名次未读全"]), (results(), []), (results(), [])]
+    with mock.patch("live_collect.read_summary", side_effect=readings):
+        frame.fill(1)
+        summary.update(True, frame, WHEN)
+        first = summary.visit["best"][3]
+        frame.fill(2)
+        summary.update(False, None, WHEN)
+        summary.update(True, frame, WHEN + timedelta(seconds=1))
+        summary.update(True, frame, WHEN + timedelta(seconds=2))
+        frame.fill(3)
+        job = summary.later[0]
+        out["总结页补读复用已独立保存的两张整图，补全帧和原帧互不覆盖"] = (
+            job["frame"] is summary.visit["best"][3] and job["fallback"] is first
+            and np.array_equal(job["frame"], NEW) and np.array_equal(first, OLD)
+            and post.saved == post.upgraded and len(post.saved) == 1)
+    conn.close()
+    # 第一张读到更多非关键项，但实际存的是后面连续两张稳定时的末帧。
+    summary, conn, _, _ = watcher("deferred-stable")
+    readings = [(results(), []), (results(revives=None), []), (results(revives=None), [])]
+    with mock.patch("live_collect.read_summary", side_effect=readings):
+        for pixel in (1, 2, 3):
+            frame.fill(pixel)
+            summary.update(True, frame, WHEN)
+        frame.fill(4)
+        out["稳定帧和已存最佳帧不同时，补读仍使用稳定帧的独立副本"] = (
+            np.array_equal(summary.visit["best"][3], OLD) and np.all(summary.later[0]["frame"] == 3))
+    conn.close()
+    return out
+
+
 def classify_checks():
     """画面没变（截屏沿用上一张）且上下文未变时复用上次结论，直接返回 (结论, 已有结论, 是否复用)。"""
     out = {}
@@ -684,7 +756,7 @@ def squad_out_debounce_and_recover_checks():
 
 def main():
     print("记录程序存截图存不下（总结页先入库）；补全过的局读队友用哪一帧")
-    return report({**disk_full_checks(), **catch_up_checks(), **newer_frame_checks(),
+    return report({**disk_full_checks(), **catch_up_checks(), **newer_frame_checks(), **snapshot_checks(),
                    **classify_checks(), **collect_hotpath_checks(),
                    **foreground_pause_checks(), **recording_failure_checks(), **recording_handoff_checks(),
                    **squad_out_debounce_and_recover_checks()})
