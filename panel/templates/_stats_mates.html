@@ -108,13 +108,13 @@
           <div class="mate-merge-person">
             <span class="mate-merge-id num">{{ q.info1.player_id }}</span>
             {% if q.info1.ids|length > 1 %}<span class="mate-merge-meta">包含识别 ID：{{ q.info1.ids|join('、') }}</span>{% endif %}
-            <span class="mate-merge-meta">共 {{ q.info1.games }} 局 · 场均伤害 {{ q.info1.avg_damage }}</span>
+            <span class="mate-merge-meta">历史共 {{ q.info1.games }} 局 · TA 场均伤害 {{ q.info1.avg_damage }}</span>
           </div>
           <span class="mate-merge-vs" aria-hidden="true">对比</span>
           <div class="mate-merge-person">
             <span class="mate-merge-id num">{{ q.info2.player_id }}</span>
             {% if q.info2.ids|length > 1 %}<span class="mate-merge-meta">包含识别 ID：{{ q.info2.ids|join('、') }}</span>{% endif %}
-            <span class="mate-merge-meta">共 {{ q.info2.games }} 局 · 场均伤害 {{ q.info2.avg_damage }}</span>
+            <span class="mate-merge-meta">历史共 {{ q.info2.games }} 局 · TA 场均伤害 {{ q.info2.avg_damage }}</span>
           </div>
         </div>
         <form method="post" action="{{ url_for('stats_mate_merge') }}" class="mate-merge-actions">

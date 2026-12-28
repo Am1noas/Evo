@@ -416,12 +416,24 @@ def teammate_id_distance(a, b):
     return previous[-1]
 
 
+MIN_AUTO_MERGE_ID_LEN = 6  # 短于 6 位的 ID 不参与自动合并 避免 OCR 截断或手填短号误并无关队友
+
+
 def _id_contains(a, b):
-    """一个 ID 是否是另一个的子串；一样的 ID 不算（同一 ID 本来就该合并）。"""
+    """一个 ID 是否是另一个的子串；一样的 ID 或较短一方不足 6 位不算（避免短截断误并）。"""
+    a, b = str(a or "").strip(), str(b or "").strip()
     if not a or not b or a == b:
         return False
     short, long = (a, b) if len(a) < len(b) else (b, a)
-    return short in long
+    return len(short) >= MIN_AUTO_MERGE_ID_LEN and short in long
+
+
+def _auto_merge_ids(a, b):
+    """同昵称下的两个 ID 能否自动合并：双方至少 6 位且满足包含或差异位数 ≤3。"""
+    a, b = str(a or "").strip(), str(b or "").strip()
+    if not a or not b or a == b or min(len(a), len(b)) < MIN_AUTO_MERGE_ID_LEN:
+        return False
+    return _id_contains(a, b) or teammate_id_distance(a, b) <= 3
 
 
 def _share_text(you, other, games):
@@ -458,11 +470,11 @@ def _teammate_id_plan(mates, decisions):
             pid = parent[pid]
         return pid
 
-    def union(a, b, respect_separate=True):
+    def union(a, b):
         ra, rb = find(a), find(b)
         if ra == rb:
             return
-        if respect_separate and any(
+        if any(
             ((x, y) if x <= y else (y, x)) in separate
             for x in group_members[ra] for y in group_members[rb]
         ):
@@ -485,9 +497,10 @@ def _teammate_id_plan(mates, decisions):
             merged_pairs.append(pair)
         else:
             separate.add(pair)
-    for a, b in merged_pairs:
+    # 人工合并同样遵守拆开记录 防经第三者传递桥接吞掉已确认不是同一人的决定
+    for a, b in sorted(merged_pairs):
         if a in parent and b in parent:
-            union(a, b, respect_separate=False)
+            union(a, b)
 
     id_games = {pid: set() for pid in ids}
     id_damage = {pid: [] for pid in ids}
@@ -515,7 +528,7 @@ def _teammate_id_plan(mates, decisions):
                 pair = (a, b) if a <= b else (b, a)
                 if pair in separate:
                     continue
-                if _id_contains(a, b) or teammate_id_distance(a, b) <= 3:
+                if _auto_merge_ids(a, b):
                     union(a, b)
 
     canonical_of = {}
@@ -581,6 +594,7 @@ def teammate_table(rows, mates, decisions=None):
     canonical_of, id_records, name_choice = _teammate_id_plan(all_mates, decisions)
     games = {r["match_id"]: r for r in rows}
     people = {}
+    in_range_ids = set()
     for m in all_mates:
         if m["match_id"] not in games:
             continue
@@ -588,6 +602,7 @@ def teammate_table(rows, mates, decisions=None):
         name_key = m["_name_key"] if "_name_key" in m else storage.name_key(m.get("name") or "")
         if pid:
             key = canonical_of.get(pid, pid)
+            in_range_ids.add(key)
         elif name_key:
             key = name_choice.get(name_key) or "名字 " + name_key
         else:
@@ -649,7 +664,10 @@ def teammate_table(rows, mates, decisions=None):
             "name": max(names, key=names.get) if names else "（没读到名字）",
             "player_id": person["player_id"],
             "id_info": id_info,
-            "merge_candidates": list(info.get("similar", [])) if info and person["player_id"] else [],
+            # 只提示当前筛选范围内也出现过的候选 ID 避免跨赛季或跨模式幽灵问号
+            "merge_candidates": [
+                c for c in info.get("similar", []) if c["player_id"] in in_range_ids
+            ] if info and person["player_id"] else [],
             "last": time_text(together[-1]["ended_at"]),
             "order": together[-1]["ended_at"] or "",
             "match_ids": [r["match_id"] for r in together],
@@ -867,14 +885,18 @@ def curve_chart(listed, rows, stable):
                     pieces[-1]["b"] = b
                 else:
                     pieces.append({"a": a, "b": b, "offset": offset})
+            pts = []
             for piece in pieces:
-                # 保留这一段里原折线自己的拐点；不能只写两端，否则中间的起伏会被拉直。
+                # 保留这一段里原折线自己的拐点 并串联同段错位折线与钳制视口纵坐标
                 positions = [piece["a"], *(i for i, _, _ in run if piece["a"] < i < piece["b"]), piece["b"]]
-                points = []
                 for pos in positions:
                     score = _curve_score_at(run, pos)
-                    points.append(f"{x(pos):.1f},{y(score) + piece['offset']:.1f}")
-                out.append(" ".join(points))
+                    py = max(1.0, min(CURVE_H - 1.0, y(score) + piece["offset"]))
+                    point = f"{x(pos):.1f},{py:.1f}"
+                    if not pts or pts[-1] != point:
+                        pts.append(point)
+            if pts:
+                out.append(" ".join(pts))
         return out
 
     series = []

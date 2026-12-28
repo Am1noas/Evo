@@ -222,6 +222,36 @@ def checks():
     out["什么时候在后台重新下载：老的汇总 1 小时以后，新的 24 小时以后"] = (
         recent_old is False and stale_old is True and fresh_new is False and stale_new is True)
 
+    # ---- 近 30 局口径一致：连续打 30 局匹配后，/stats?range=30 与 /radar?size=big&range=30 均保留最近排位局 ----
+    write_cache(SUMMARY, timedelta(hours=1))
+    db_30 = storage.DB_PATH.parent / "radar-30-test.db"
+    db_30.unlink(missing_ok=True)
+    src_30 = storage.connect(panel_app.app.config["DB"])
+    try:
+        storage.backup_db(src_30, db_30)
+    finally:
+        src_30.close()
+    conn_30 = storage.connect(db_30)
+    base_dt = datetime.now()
+    for i in range(30):
+        storage.insert_match(conn_30, {
+            "ended_at": f"{base_dt + timedelta(minutes=i + 1):%Y-%m-%d %H:%M:%S}",
+            "player_name": "ImperialHzd", "mode": "pubs", "legend": "恶灵",
+            "placement": 10, "kills": 0, "damage": 100, "needs_review": 0,
+        })
+    conn_30.close()
+    saved_db = panel_app.app.config["DB"]
+    panel_app.app.config["DB"] = db_30
+    try:
+        stats_30 = page("/stats?range=30")
+        radar_30 = page("/radar?size=big&range=30")
+    finally:
+        panel_app.app.config["DB"] = saved_db
+    out["近 30 局含 30 局后续匹配时 /radar?size=big&range=30 与数据页一致保留排位六维图"] = (
+        card_numbers(stats_30) == expected and card_numbers(radar_30) == expected
+        and "还没有排位局" not in radar_30
+    )
+
     # ---- 全部账号 ----
     conn = storage.connect(panel_app.app.config["DB"])
     storage.insert_match(conn, {"ended_at": f"{datetime.now():%Y-%m-%d %H:%M:%S}", "player_name": "AltAccount",

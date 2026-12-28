@@ -575,10 +575,19 @@ def save_teammate_merge_decisions(conn, ids1, ids2, merged):
     pairs = sorted({tuple(sorted((a, b))) for a in left for b in right if a != b})
     if not pairs:
         return
-    conn.executemany(
-        "INSERT OR REPLACE INTO teammate_merges (id1, id2, merged, decided_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
-        [(a, b, int(bool(merged))) for a, b in pairs],
-    )
+    if merged and len(pairs) > 1:
+        # 此处有意为之 多 ID 组展开合并时不覆写已明确拆开的对 防陈旧页面或间接分组静默吞掉拆开决定
+        conn.executemany(
+            "INSERT OR IGNORE INTO teammate_merges (id1, id2, merged, decided_at) "
+            "VALUES (?, ?, 1, CURRENT_TIMESTAMP)",
+            pairs,
+        )
+    else:
+        conn.executemany(
+            "INSERT OR REPLACE INTO teammate_merges (id1, id2, merged, decided_at) "
+            "VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
+            [(a, b, int(bool(merged))) for a, b in pairs],
+        )
     conn.commit()
 
 
@@ -744,6 +753,7 @@ def delete_all_matches(conn):
     """删除所有对局，返回删了几局。"""
     n = conn.execute("DELETE FROM matches").rowcount
     conn.execute("DELETE FROM teammates")
+    conn.execute("DELETE FROM teammate_merges")
     conn.execute("DELETE FROM readings")
     conn.execute("DELETE FROM weapon_holds")
     conn.execute("DELETE FROM lobby_readings")  # 段位卡片、走势图也要跟着清空

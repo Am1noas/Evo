@@ -38,11 +38,15 @@ def radar_fragment():
     range_key = choose_range(request.args)
     acct = account_view()
     names, acct_id = acct["names"], acct["account_id"]
-    in_range, rank_rows, rank_lobby = range_scope(
-        storage.all_matches(db(), names, account_id=acct_id),
-        storage.lobby_readings(db(), names, account_id=acct_id),
-        range_key,
-    )
+    all_rows = storage.all_matches(db(), names, account_id=acct_id)
+    lobby = storage.lobby_readings(db(), names, account_id=acct_id)
+    if size == "big":
+        # 数据页个人统计先排除秒退局并按排位模式取范围 与 stats 保持同口径
+        rows = [r for r in all_rows if in_stats(r)]
+        in_range, rank_rows = mode_scope(rows, range_key, modes.RANKED)
+        rank_lobby = range_scope(rows, lobby, range_key)[2]
+    else:
+        in_range, rank_rows, rank_lobby = range_scope(all_rows, lobby, range_key)
     card_range = f" · {range_label(range_key)}"
     return render_template("radar_fragment.html", size=size, range_label=card_range,
                            radar=radar_card(rank_rows, in_range, rank_lobby))
@@ -101,7 +105,12 @@ def stats(part=None):
     rank_lobby = range_scope(rows, storage.lobby_readings(db(), names, account_id=acct_id), range_key)[2] \
         if personal_main and mode_key == modes.RANKED else []
     need_mates = team_view and part in (None, "mates", "combos")
-    all_mates = storage.all_teammates(db(), names, account_id=acct_id) if need_mates else []
+    valid_match_ids = {r["match_id"] for r in rows}
+    # 排除未计入统计的秒退局队友行 避免废局污染历史局数与合并候选
+    all_mates = [
+        m for m in storage.all_teammates(db(), names, account_id=acct_id)
+        if m["match_id"] in valid_match_ids
+    ] if need_mates else []
     merge_decisions = storage.teammate_merge_decisions(db()) if team_view and part in (None, "mates") else {}
     mates = teammate_table(in_range, all_mates, merge_decisions) if team_view and part in (None, "mates") else []
     mate_merges = teammate_merge_questions(mates) if team_view and part in (None, "mates") else []
@@ -213,7 +222,10 @@ def stats_mate_merge():
 
     ids1 = id_list("ids1", request.form.get("id1", ""))
     ids2 = id_list("ids2", request.form.get("id2", ""))
-    if not ids1 or not ids2:
+    # 限制每侧 ID 数量长度与字符并拒绝交叉 防笛卡尔积写放大和脏键值入库
+    if (not ids1 or not ids2 or len(ids1) > 64 or len(ids2) > 64
+            or set(ids1) & set(ids2)
+            or any(len(v) > 64 or any(ord(ch) < 32 or ord(ch) == 127 for ch in v) for v in (*ids1, *ids2))):
         abort(400)
     merged = decision == "merge"
     storage.save_teammate_merge_decisions(db(), ids1, ids2, merged)

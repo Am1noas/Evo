@@ -43,8 +43,6 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .stats-sub { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; font-weight: 400; }
 .stats-sub.indent { margin-left: 24px; }  /* 和传奇名字对齐：图标 18 + 间距 6 */
 .stats-rate { display: inline-block; min-width: 40px; margin-left: 8px; color: var(--muted); font-weight: 500; }
-.stats-table .dist-col { width: 30%; min-width: 140px; }
-.stats-table .dist-col .bar { min-width: 140px; }
 .stats-note { margin: 16px 0 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
 .stats-empty { padding: 28px; text-align: center; color: var(--muted); font-size: 13px; border: 1px dashed var(--dashed); border-radius: 6px; }
 .legend-key .label { font-size: 12px; }
@@ -87,8 +85,6 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .peek-card:has(.peek-more:focus-visible) { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
 .peek-more:focus-visible { outline: none; }  /* 焦点框画在整张卡片上 */
 .peek-table .share-col { width: 62%; }
-.peek-table .dist-col { width: 42%; min-width: 96px; }
-.peek-table .dist-col .bar { min-width: 96px; }
 .peek-table .pick-col { width: 40%; min-width: 120px; }
 .peek-table .pick-bar { min-width: 48px; }
 .peek-table .stats-name { max-width: 180px; }
@@ -240,7 +236,6 @@ table.stats-table { width: 100%; border-collapse: collapse; }
   grid-auto-flow: column; gap: var(--cal-gap) var(--cal-week-gap); }
 .cal-cell { display: block; aspect-ratio: 1; border-radius: 2px; background: var(--inset); }
 .cal-cell.is-void { background: transparent; }
-.stats-sub-inline { margin-left: 6px; color: var(--muted); font-size: 12px; font-weight: 400; }
 .stats-kd-chart { margin-top: 14px; }
 .stats-kd-chart + .stats-kd-chart { margin-top: 20px; }
 .stats-kd-chart svg + .chart-tick { pointer-events: none; }
@@ -259,7 +254,6 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .record-item dd { min-width: 0; margin: 4px 0 0; }
 .record-value { display: block; font-size: 22px; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .record-item .stats-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.time-table { min-width: 520px; }
 .mate-pick-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
 .mate-pick { min-width: 0; padding: 13px 14px; border: 1px solid var(--row-border); border-radius: 8px; background: var(--inset); }
 .mate-pick .stat-label { color: var(--muted); font-size: 12px; }

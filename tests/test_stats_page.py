@@ -253,9 +253,26 @@ def curve_checks(everything, cards, recent_mates):
     overlap_chart = panel_charts.curve_chart(
         overlap_table, curve_games, [m["key"] for m in overlap_table if m["spark"]])
     overlap_series = {s["name"]: s for s in overlap_chart["series"]} if overlap_chart else {}
+    partial_mates = [
+        *({"match_id": i, "name": "局部甲", "player_id": "93"} for i in range(8)),
+        *({"match_id": i, "name": "局部乙", "player_id": "94"} for i in range(5)),
+    ]
+    partial_table = panel_charts.teammate_table(curve_games, partial_mates)
+    partial_chart = panel_charts.curve_chart(
+        partial_table, curve_games, [m["key"] for m in partial_table if m["spark"]])
+    partial_series = {s["name"]: s for s in partial_chart["series"]} if partial_chart else {}
 
     def first_y(series):
         return float(series["draw_segments"][0].split()[0].split(",")[1])
+
+    def all_ys_clamped(chart_obj):
+        for s in chart_obj["series"]:
+            for seg in s["draw_segments"]:
+                for pair in seg.split():
+                    py = float(pair.split(",")[1])
+                    if not (1.0 <= py <= chart_obj["h"] - 1.0):
+                        return False
+        return True
 
     return {
         "RP 走势：表格小曲线按读到了 RP 的排位局一局局累计（阿亮亮 +89，小白只有 1 局排位 −20）": (
@@ -290,7 +307,9 @@ def curve_checks(everything, cards, recent_mates):
             and overlap_series["重合甲"]["draw_segments"] != overlap_series["重合乙"]["draw_segments"]
             and len(overlap_series["重合甲"]["draw_segments"][0].split())
             == len(overlap_series["重合甲"]["segments"][0].split())
-            and 1.5 <= abs(first_y(overlap_series["重合甲"]) - first_y(overlap_series["重合乙"])) <= 3.5,
+            and 1.5 <= abs(first_y(overlap_series["重合甲"]) - first_y(overlap_series["重合乙"])) <= 3.5
+            and len(partial_series["局部甲"]["draw_segments"]) == 1
+            and all_ys_clamped(partial_chart),
         "大图图例只写名字和累计，不显示你的平均；读屏文字改成段位分数、键盘可逐局看":
             re.search(r'data-hl="0"><i aria-hidden="true"></i>阿亮亮<span class="num rp-good">\+89</span>', everything) is not None
             and 'aria-label="段位分数：阿亮亮 12 局，累计 +89；用左右方向键逐局查看' in everything
@@ -579,6 +598,60 @@ def mate_merge_checks():
         ]
         conflict_table = panel_charts.teammate_table(
             rows, conflict_mates, {("12340000", "12345500"): False})
+        short_ids = [r["match_id"] for r in rows[:11]]
+        short_mates = [
+            *({"match_id": i, "name": "短号截断", "player_id": "12"} for i in short_ids[:2]),
+            *({"match_id": i, "name": "短号截断", "player_id": "120000000000000000001"} for i in short_ids[2:5]),
+            *({"match_id": i, "name": "短号截断", "player_id": "999999999999999991299"} for i in short_ids[5:7]),
+            *({"match_id": i, "name": "短号近邻", "player_id": "12"} for i in short_ids[7:9]),
+            *({"match_id": i, "name": "短号近邻", "player_id": "99"} for i in short_ids[9:11]),
+        ]
+        short_table = {m["player_id"]: m for m in panel_charts.teammate_table(rows, short_mates)}
+        bridge_table = panel_charts.teammate_table(
+            rows, conflict_mates,
+            {("12340000", "12345500"): False, ("12340000", "12344000"): True, ("12344000", "12345500"): True})
+        conn = storage.connect(path)
+        storage.save_teammate_merge_decisions(conn, ["222222222", "333333333"], ["888888888"], True)
+        preserved_separate = storage.teammate_merge_decisions(conn)
+        conn.close()
+        scope_path = FOLDER / "mate_merge_scope.db"
+        scope_path.unlink(missing_ok=True)
+        sc = storage.connect(scope_path)
+        for i in range(3):
+            mid = storage.insert_match(sc, {
+                "player_name": "ScopeUser", "ended_at": f"2026-11-10 1{i}:00:00",
+                "mode": "ranked", "placement": 4, "kills": 3, "damage": 900, "rp_delta": 20,
+            })
+            storage.save_teammates(sc, mid, [{"slot": "left", "name": "同昵称范围", "player_id": "111111111", "damage": 800, "kills": 2}])
+        quit_mid = storage.insert_match(sc, {
+            "player_name": "ScopeUser", "ended_at": "2026-11-10 15:00:00",
+            "mode": "ranked", "review_note": QUIT_EARLY_NOTE,
+        })
+        storage.save_teammates(sc, quit_mid, [{"slot": "left", "name": "同昵称范围", "player_id": "777777777", "damage": 50, "kills": 0}])
+        pubs_mid = storage.insert_match(sc, {
+            "player_name": "ScopeUser", "ended_at": "2026-11-10 16:00:00",
+            "mode": "pubs", "placement": 5, "kills": 2, "damage": 600,
+        })
+        storage.save_teammates(sc, pubs_mid, [{"slot": "left", "name": "同昵称范围", "player_id": "888888888", "damage": 400, "kills": 1}])
+        storage.answer_name(sc, "ScopeUser")
+        sc.close()
+        panel_app.app.config["DB"] = scope_path
+        scope_ranked_html = panel_app.app.test_client().get("/stats/mates?range=all&mode=ranked").get_data(as_text=True)
+        scope_all_html = panel_app.app.test_client().get("/stats/mates?range=all").get_data(as_text=True)
+        panel_app.app.config["DB"] = path
+        bad_overlap = panel_app.app.test_client().post(
+            "/stats/mates/merge",
+            data={"token": token, "ids1": "111111111,222222222", "ids2": "222222222,333333333", "decision": "merge"},
+        ).status_code
+        bad_many = panel_app.app.test_client().post(
+            "/stats/mates/merge",
+            data={"token": token, "ids1": ",".join(f"100000{i:03d}" for i in range(65)),
+                  "ids2": "999999999", "decision": "merge"},
+        ).status_code
+        conn = storage.connect(path)
+        storage.delete_all_matches(conn)
+        merges_after_clear = storage.teammate_merge_decisions(conn)
+        conn.close()
     finally:
         panel_app.app.config["DB"] = before
 
@@ -608,6 +681,25 @@ def mate_merge_checks():
             and after_separate["222222222"]["games"] == 3 and after_separate["888888888"]["games"] == 2
             and decisions[("222222222", "888888888")] is False,
         "旧 v12 数据库升级到当前版本后自动补上队友 ID 合并表": bool(upgrade_ok),
+        "短于 6 位的截断或短数字 ID 不自动合并，不会桥接误并无关队友":
+            set(short_table) == {"12", "99", "120000000000000000001", "999999999999999991299"}
+            and short_table["120000000000000000001"]["games"] == 3
+            and short_table["999999999999999991299"]["games"] == 2
+            and short_table["12"]["games"] == 4
+            and short_table["99"]["games"] == 2
+            and not panel_charts._id_contains("12", "120000000000000000001")
+            and not panel_charts._id_contains("12345", "91234567890")
+            and panel_charts._id_contains("123456", "9123456"),
+        "人工合并遵守拆开决定防传递桥接，多 ID 展开合并也不覆写已拆开配对":
+            len(bridge_table) == 2 and sum(m["games"] for m in bridge_table) == 9
+            and preserved_separate[("222222222", "888888888")] is False
+            and preserved_separate[("333333333", "888888888")] is True,
+        "秒退局与范围外模式的同名 ID 不产生幽灵合并问号，全部模式下仅提示有效对局候选":
+            "mate-merge-dialog" not in scope_ranked_html
+            and "777777777" not in scope_all_html
+            and "888888888" in scope_all_html and "历史共 1 局 · TA 场均伤害" in scope_all_html,
+        "合并接口拒绝交叉或超长 ID 列表，清空所有战绩时一并清空 teammate_merges":
+            bad_overlap == 400 and bad_many == 400 and merges_after_clear == {},
     }
 
 def kd_checks():

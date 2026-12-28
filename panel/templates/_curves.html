@@ -128,14 +128,19 @@
       }
     });
 
-    document.querySelectorAll("[data-hl]").forEach(function (el) {
-      el.addEventListener("mouseenter", function () {
-        card.classList.add("focusing");
-        card.querySelectorAll("[data-line]").forEach(function (line) {
-          line.classList.toggle("on", line.dataset.line === el.dataset.hl);
-        });
+    var scope = card.parentElement || document;
+    function highlight(slot) {
+      card.classList.add("focusing");
+      card.querySelectorAll("[data-line]").forEach(function (line) {
+        line.classList.toggle("on", line.dataset.line === slot);
       });
-      el.addEventListener("mouseleave", function () { card.classList.remove("focusing"); });
+    }
+    function clearHighlight() { card.classList.remove("focusing"); }
+    scope.querySelectorAll("[data-hl]").forEach(function (el) {
+      el.addEventListener("mouseenter", function () { highlight(el.dataset.hl); });
+      el.addEventListener("mouseleave", clearHighlight);
+      el.addEventListener("focusin", function () { highlight(el.dataset.hl); });
+      el.addEventListener("focusout", clearHighlight);
     });
   });
 })();
