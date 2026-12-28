@@ -2431,9 +2431,9 @@ def async_start_backfill_checks(tmp):
     unix_now[0] = 1004.5
     timed(None, frame="b")
 
-    # 成盒 + 第二次右上角变化，保留原有 hud_changes，但不采观战画面的击杀栏。
+    # 成盒时跟踪状态和 HUD 变化，但不能采进观战画面的击杀数。
     im.state = "成盒"
-    im.tops = ["t1", "t2"]
+    im.tops = ["t1", "t2", "t3"]
     clock[0] += 0.3
     unix_now[0] = 1005.0
     timed(None, frame="a")
