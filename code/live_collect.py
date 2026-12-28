@@ -453,11 +453,13 @@ class SummaryWatcher:
             if champion:
                 self.post.on_champion(when, SOURCE_SUMMARY)
             return
-        # 数字都一样就是同一局，不管隔了多久、回没回过大厅（可以在大厅里重新打开上一局）；宽一些的条件只在刚存下不久时用
+        # 回大厅可以重新打开上一局。只有上一局已收尾、又看见开局横幅，才允许相同数字另记一局。
         if same_match(values, self.last_saved) or (
                 self._same_round_recent(when) and same_match(values, self.last_saved, split_kda=True)):
-            self.log(f"[{when:%H:%M:%S}] 回到了同一局的总结页，不重复保存")
-            return
+            if self.post.match_id is not None or not self.post.saw_start:
+                self.log(f"[{when:%H:%M:%S}] 回到了同一局的总结页，已读项相同且没有新开局，不重复保存")
+                return
+            self.log(f"[{when:%H:%M:%S}] 总结页数字相同，但上局已收尾且看到了新开局，另记一局")
         if note:
             problems = problems + [note]
         name = f"{self.saved + 1:02d}_{when:%H%M%S}.png"
@@ -1105,8 +1107,9 @@ class ScreenWatcher:
                 self.last = (frame.copy(), now)
         if screen == "xp":
             self._watch_xp(frame, now, calibrated_rois=calibrated_xp_rois)
-        if screen == "match_start" and not self.post.info_complete():
-            self.post.on_match_start(read_match_start(self.engine, frame, self.start_cfg), now)
+        if screen == "match_start":
+            reading = None if self.post.info_complete() else read_match_start(self.engine, frame, self.start_cfg)
+            self.post.on_match_start(reading, now)
         if screen == "eliminated" and self.placement is None:
             self._read_placement(frame, now)
 
