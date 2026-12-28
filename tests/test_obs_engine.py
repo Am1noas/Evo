@@ -1429,6 +1429,7 @@ def async_match_recorder_checks(tmp):
         return SimpleNamespace(
             hud=hud, started=None, active=False, pending=False, done=False,
             state=None, tops=[], legend=None, saw_start=False, badge_votes=0, VOTES=3, badge_mode=None,
+            spectator_view=False, skip_highlight_frame=False,
         )
 
     try:
