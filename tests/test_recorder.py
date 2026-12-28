@@ -1613,6 +1613,139 @@ def sidecar_checks(tmp, ffmpeg=None, video=None):
     return out
 
 
+def pending_recovery_checks(tmp):
+    """坏任务夹在有效任务中间。仅用临时录像和替身，不启动录制或剪辑。"""
+    import highlights
+    import match_recording as mr
+
+    out, logs = {}, []
+    tmp = tmp / "recovery"
+    data, root = tmp / "pending", tmp / "custom"
+    folder = data / mr.PENDING_DIR
+    folder.mkdir(parents=True)
+    settings = {"recording_dir": str(root), "recording_limit_gb": 7}
+    image = np.zeros((8, 16, 3), np.uint8)
+    snip = mr.Snip(image, [0, 0, 16, 8], [16, 8])
+    picked = highlights.choices({})
+
+    def make():
+        with mock.patch.object(recorder, "find_ffmpeg", return_value="installed"):
+            return mr.MatchRecorder(logs.append, settings=lambda: settings, data_dir=data)
+
+    def write(name, *, directory=root, month=False, img=image, change=None):
+        video = (directory / "2026-12" if month else directory) / (name + ".mp4")
+        video.parent.mkdir(parents=True, exist_ok=True)
+        video.write_bytes(b"video")
+        info = {"video": video.name, "started": "2026-12-01T12:00:00", "events": []}
+        video.with_suffix(".json").write_text(json.dumps(info), encoding="utf-8")
+        meta = {"version": 1, "path": str(video), "out_dir": str(directory), "ffmpeg": "old", "limit": 1,
+                "keep_only": picked, "values": [[0, {"kills": 0, "assists": None}]],
+                "snips": [{"t": 1, **mr.snip_state(snip)}]}
+        if change:
+            change(meta)
+        cache = folder / (name + ".npz")
+        np.savez_compressed(cache, meta=json.dumps(meta), img0=img)
+        return cache
+
+    write("A")
+    (folder / "empty.npz").touch()
+    cut = write("cut")
+    cut.write_bytes(cut.read_bytes()[:-18])
+    write("missing", change=lambda m: m.pop("path"))
+    write("badtype", change=lambda m: m.update(path=2))
+    write("badtime", change=lambda m: m["snips"][0].update(t=math.nan))
+    write("badvalue", change=lambda m: m.update(values=[[0, {"kills": "3"}]]))
+    write("badimage", img=np.zeros((1, 1), np.float32))
+    write("badmap", change=lambda m: m["snips"][0].update(map={}))
+    write("badpolicy", change=lambda m: m.update(keep_only={}))
+    write("badcheck", change=lambda m: m.update(highlight_check={"counts": []}))
+    write("badsidecar", change=lambda m: m.update(keep_only=None))
+    (root / "badsidecar.json").write_text("[]", encoding="utf-8")
+    write("emptyjob", change=lambda m: m.update(snips=[], values=[]))
+    write("mismatch", change=lambda m: m.update(path=str(root / "A.mp4")))
+    write("wrongroot", change=lambda m: m.update(out_dir=str(tmp)))
+    write("foreign", directory=tmp / "other")
+    write("2026-12-01_120000", directory=tmp / "old", month=True, img=np.ones_like(image))
+    write("2026-12-02_120000", month=True)  # 同名文件的描述写的是 12 月 1 日，不能接管
+    write("Z", month=True)
+    with mock.patch.object(recorder, "load_rules", wraps=recorder.load_rules) as load_rules:
+        m = make()
+    out["一批高光缓存只读一次录像规则"] = load_rules.call_count == 1
+    loaded = [j["path"].stem for j in m.pending]
+    out["空、截断、字段错、非本局或其他目录的缓存不影响两侧好任务，旧目录需同名录像描述"] = (
+        loaded == ["2026-12-01_120000", "A", "Z"]
+        and all(j["ffmpeg"] == "installed" and j["limit"] == 7 * 2 ** 30 for j in m.pending))
+    m.hud = mock.Mock()
+    m.hud.read_kp.side_effect = lambda s: {"kills": int(s.img[0, 0, 0]), "assists": 0}
+    m._background = lambda run, name: run()
+    with mock.patch.object(highlights, "keep_only") as clip, mock.patch.object(recorder, "enforce_limit") as trim:
+        m._read_for(1)
+    old = tmp / "old" / "2026-12" / "2026-12-01_120000.json"
+    out["旧目录只补标记，不触发自动剪删或清理，坏任务原片不动"] = (
+        [c.args[1].stem for c in clip.call_args_list] == ["A", "Z"]
+        and [e["kind"] for e in json.loads(old.read_text(encoding="utf-8"))["events"]] == ["kill"]
+        and [c.args for c in trim.call_args_list] == [(root, 7 * 2 ** 30)] * 2
+        and all(p.read_bytes() == b"video" for p in tmp.rglob("*.mp4")))
+
+    offline = write("2026-12-01_120000", month=True)
+    m = make()
+    with mock.patch.object(Path, "stat", side_effect=PermissionError):
+        m._save_pending()
+    detached = root.rename(tmp / "detached")
+    try:
+        m._save_pending()
+        m.hud = mock.Mock()
+        m.hud.read_kp.return_value = {"kills": 0, "assists": 0}
+        m._read_for(1)
+        skipped = not make().pending and offline.is_file()
+    finally:
+        detached.rename(root)
+    m = make()
+    out["录像库临时脱机时缓存留到下次，恢复后仍能接上原片"] = (
+        skipped and [job["saved"] for job in m.pending] == [offline])
+    (root / "2026-12" / "2026-12-01_120000.mp4").unlink()
+    out["录像库可访问而原片已删除时才清理缓存"] = not make().pending and not offline.exists()
+
+    busy, locked, good = write("busy"), write("locked"), write("ok")
+    load, unlink, save = np.load, Path.unlink, np.savez_compressed
+
+    def read(path, **kwargs):
+        if path == busy:
+            raise PermissionError
+        return load(path, **kwargs)
+
+    def remove(path, **kwargs):
+        if path == locked:
+            raise PermissionError
+        return unlink(path, **kwargs)
+
+    with mock.patch.object(np, "load", read), mock.patch.object(Path, "unlink", remove):
+        m = make()
+        m.hud = mock.Mock()
+        m.hud.read_kp.return_value = {"kills": 0, "assists": 0}
+        with mock.patch.object(m, "_background") as submit:
+            m._read_for(1)
+    out["缓存暂时读不了或删不掉时留到下次，只有正常任务交给后台"] = (
+        busy.exists() and locked.exists() and not good.exists() and submit.call_count == 1)
+
+    m = make()
+    old = busy.read_bytes()
+    calls = []
+
+    def save_one(*args, **kwargs):
+        calls.append(True)
+        if len(calls) == 1:
+            raise ValueError("模拟压缩失败")
+        save(*args, **kwargs)
+
+    with mock.patch.object(np, "savez_compressed", save_one):
+        m._save_pending()
+    out["一局压缩失败保留上次缓存，下一局照常写完，不遗留半包"] = (
+        len(calls) == 2 and busy.read_bytes() == old and not list(folder.glob("*.part"))
+        and len(make().pending) == 2)
+    return out
+
+
 def backlog_checks(tmp):
     """只录高光、一局打完不回大厅直接排下一局（反馈版 #35、#43，2026-12-01）：读不完的击杀越攒越多。
     大厅里每截一张读一会儿（不是只读 2 块）；停止记录时读不完的存到硬盘上，下次记录时回到大厅接着读、接着剪。
@@ -2648,7 +2781,7 @@ def hevc_support_checks(tmp):
 def main():
     print("录像共用的部分、剪高光、接进记录程序")
     with tempfile.TemporaryDirectory() as folder:
-        tmp = Path(folder)
+        tmp = Path(folder).resolve()  # 模拟 ObsRecording 保存的绝对长路径，兼容 Windows 临时目录的短名
         checks = pure_checks(tmp)
         checks.update(thumbnail_time_checks())
         checks.update(hevc_support_checks(tmp))
@@ -2664,6 +2797,7 @@ def main():
         checks.update(keep_filter_checks(tmp))
         checks.update(async_start_backfill_checks(tmp))
         checks.update(backlog_checks(tmp))
+        checks.update(pending_recovery_checks(tmp))
         checks.update(sidecar_checks(tmp))
         checks.update(knock_checks())
         checks.update(spectate_knock_checks())

@@ -1676,7 +1676,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
             finish_hud_calibration()
 
     def sample_hud(frame, now, tick, ratio, bars):
-        nonlocal in_match, live_cal, hud
+        nonlocal in_match, live_cal, hud, calibration_only
         if in_match.done:
             return False
         state = in_match.state if in_match.saw_game else None
@@ -1684,6 +1684,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                                             spectating=state == STATE_DEAD, knocked=state == STATE_KNOCKED,
                                             language=lang, bars=bars, aspect=ratio, now_ts=tick)
         if sampled and state != STATE_ALIVE:
+            calibration_only = not in_match.saw_game
             in_match.note_calibration_alive(now)
         return sampled
 
@@ -1794,6 +1795,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         match_recording.MatchRecorder,
         log,
         mode=lambda: post.info.get("mode"),
+        match_tag=checkpoints.match_tag,
         account=_recording_account_meta,
         place=post.place,
     ))
@@ -1945,6 +1947,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         while keep_going():
             tick = time.monotonic()
             slow.start()
+            calibration_only = False
             on_summary = on_xp = False
             fg_ok = fg_gate.check() if camera.method not in ("wgc", "obs") else True
             if fg_ok is False:
@@ -2281,7 +2284,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                     slow.lap("重建截屏")
             saved = total()
             checkpoints.observe(last_screen if frame is not None else None, in_match, packs, seasons, post,
-                                now=now, tick=tick, fresh=feed.fresh, active_frame=frame is not None and not feed.dark)
+                                now=now, tick=tick, fresh=feed.fresh, active_frame=frame is not None and not feed.dark,
+                                hud_checked=not (squad_out_pending or calibration_only))
             engine.release_if_idle()
             usage.tick(frames, in_match.active, feed.stale, camera.label, feed.black, took=slow.finish())
             meter.tick(in_match.active, saved, match_id=latest_match_id)
@@ -2326,7 +2330,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         if not recording_failed:
             recording_step("记下这一局名次", recording.note_place)
         step("交这一局的数据", post.finish)
-        step("收状态打点", partial(checkpoints.finish, now))
+        step("收状态打点", partial(checkpoints.finish, now, tick=time.monotonic()))
         step("提示剩余校准步骤", live_cal.finish_match_calibration)
         step("收开箱", partial(packs.finish, now))  # 不用 lambda：后面 del 了 packs，ruff 会误报 F821
         step("放掉留着的对局截图", live_cal.discard_hud_frames)
