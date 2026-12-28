@@ -387,7 +387,7 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .mate-merge-meta { color: var(--muted); font-size: 12px; line-height: 1.45; }
 .mate-merge-vs { color: var(--muted); font-size: 12px; }
 .mate-merge-dialog .mate-merge-actions { display: flex; flex-direction: row; justify-content: flex-end; align-items: center; gap: 8px; margin: 12px 0 0; padding: 0; }
-@media (max-width: 520px) {
+@container page (max-width: 520px) {
   .mate-merge-pair { grid-template-columns: 1fr; }
   .mate-merge-vs { display: none; }
 }
