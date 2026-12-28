@@ -496,9 +496,12 @@ class FakeInMatch:
     """InMatchWatcher 里 match_recording 要看的那几项。"""
 
     def __init__(self):
+        self.spectator_view = self.skip_highlight_frame = False
         self.started, self.active, self.done, self.state, self.tops, self.legend = None, False, False, None, [], None
         self.saw_start = False  # 这一局看到了开局画面（InMatchWatcher 看到开局画面就设上；step 里照着做）
         self.hud = type("H", (), {"legends": type("L", (), {"name": staticmethod(lambda k: {7: "恶灵"}.get(k))})()})()
+        self.hud.kp_snip = lambda frame: frame
+        self.hud.kp_cells = lambda snip: {}
 
     @property
     def pending(self):
@@ -685,16 +688,17 @@ def match_checks(tmp):
     im.hud.read_kp = lambda snip: {"kills": snip[2], "assists": snip[3]}
     im.hud.knock, im.hud.cfg = (lambda frame: None), {}
     step(m, "match_start", im)
-    im.started, im.active, im.state = 8, True, "存活"
+    im.active = True  # 整局认不出本人头像，InMatchWatcher 没有 started 和 tops
     rec = FakeRecording.made[-1]
     frames = [(None, None, 0, 0), ("a", "a", 0, 0), ("a", "a", 0, 0), ("b", "a", 1, 0), ("b", "a", 1, 0),
               ("b", "b", 1, 1), ("a", "b", 2, 1)]  # 第 4 帧击杀、第 6 帧助攻、第 7 帧又一个击杀
-    for n, item in enumerate(frames):
+    for item in frames:
         plan[:] = [item]
-        im.tops = list(im.tops) + [n]  # InMatchWatcher 存了新的一块右上角
         clock[0] += 0.3
         m.update(None, im, frame="截图")
     stored = len(m.kp_snips)
+    out["有开局横幅但整局无本人头像：独立存击杀栏，不补战绩右上角和 hud_changes"] = (
+        stored == 4 and not im.tops and not im.pending and rec.hud_changes == 0)
     video = tmp / "lib-kill" / "match.mp4"
     video.parent.mkdir(exist_ok=True)
     video.write_bytes(b"0")
@@ -715,6 +719,43 @@ def match_checks(tmp):
         stored == 4 and before == [] and [(e["kills"], e["count"]) for e in kills] == [(1, 1), (2, 1)]
         and [(e["assists"], e["count"]) for e in assists] == [(1, 1)]
         and not m.pending and any("标上了 2 次击杀、1 次助攻" in line for line in logs))
+    m.close()
+
+    # 只在本局有效画面检查击杀栏。误认结束后，确认恢复的第一帧也要检查。
+    m, im = make(), FakeInMatch()
+    seen = []
+    im.hud.knock, im.hud.cfg = (lambda frame: None), {}
+    im.hud.kp_cells = lambda snip: seen.append(snip) or {}
+    step(m, "match_start", im)
+    m.update(None, im, frame="未激活")
+    im.active = True
+    im.saw_start = False
+    m.update(None, im, frame="既没横幅也没确认本人")
+    im.saw_start = True
+    m.update("match_start", im, frame="横幅")
+    im.skip_highlight_frame = True
+    m.update(None, im, frame="旧帧或黑帧")
+    im.skip_highlight_frame = False
+    m.update(None, im, frame="没有头像")
+    im.spectator_view = True
+    m.update(None, im, frame="未认出过本人，开始观战")
+    m.update(None, im, frame="观战标签消失，仍未认出本人")
+    im.spectator_view = False
+    m.update("summary", im, frame="结束页")
+    m.update(None, im, frame="尾录")
+    im.saw_start = False
+    im.started, im.state = 9, "存活"
+    im.tops = ["top"]
+    m.update(None, im, frame="恢复")
+    m.update(None, im, frame="右上角大块未变")
+    im.state = "成盒"
+    m.update(None, im, frame="观战")
+    im.state = "存活"
+    m.update(None, im, frame="复活")
+    im.done = True
+    m.update(None, im, frame="已结束")
+    out[f"击杀栏：有效帧各查一次，跳过无效帧、观战和尾录，恢复后继续（{seen}）"] = (
+        seen == ["没有头像", "恢复", "右上角大块未变", "复活"] and FakeRecording.made[0].hud_changes == 1)
     m.close()
 
     # 击倒对手：中间那一行的"击倒"（hud.knock 给的位置）；左边有"助攻，"的是助攻击倒（hud.knock_assist）
@@ -763,6 +804,17 @@ def match_checks(tmp):
             m.update(None, im, frame="一张截图")
 
         return m, im, rec, shoot
+
+    m, im, rec, shoot = knocker()
+    shoot(300)
+    im.skip_highlight_frame = True
+    for _ in range(3):
+        shoot(300)
+    im.skip_highlight_frame = False
+    shoot(300, assist=True)
+    kinds = [e["kind"] for e in rec.events]
+    out[f"本人画面卡住超过判重间隔，恢复后仍可补认助攻且不重复记击倒（{kinds}）"] = kinds == ["assist_knock"]
+    m.close()
 
     m, im, rec, shoot = knocker()
     shoot(300)  # 成盒之前自己击倒：记
@@ -896,6 +948,25 @@ def match_checks(tmp):
     step(m, None, im, seconds=125)
     out["兜底录完一局以后，下一局（没回大厅）照样等左下角、到时候兜底开录"] = len(FakeRecording.made) == 2
     m.close()
+
+    # 两局都没认出头像。观战后跳过结算直接排下一局，不能把两局的时间轴接在一起。
+    for already_recording in (False, True):
+        m, im = make(), FakeInMatch()
+        step(m, "match_start", im)
+        im.active = True
+        step(m, None, im, seconds=125 if already_recording else 100)
+        im.spectator_view = True
+        step(m, None, im)
+        im.spectator_view = False
+        step(m, "match_start", im)
+        step(m, "match_start", im)
+        step(m, None, im, seconds=30)
+        separated = m.rec is None and len(FakeRecording.made) == int(already_recording)
+        step(m, None, im, seconds=95)
+        out[f"观战后直排：重算下一局跳伞兜底，不串局（上一局已开录={already_recording}）"] = (
+            separated and len(FakeRecording.made) == int(already_recording) + 1
+            and (not already_recording or FakeRecording.made[0].finished is not None))
+        m.close()
 
     # 跳伞时、录像关着：开局画面、兜底都不开录
     settings["recording_enabled"] = False
@@ -2488,12 +2559,17 @@ def async_start_backfill_checks(tmp):
     timed(None, frame="a")
     knock_val[:] = [None, False]
 
-    # 成盒 + 第二次右上角变化 + kp_snip -> 时刻应为 1005.0 - 1002.0 = 3.0
+    # 没有新的 tops，击杀栏变化仍应按 1004.5 - 1002.0 = 2.5 回填。
+    clock[0] += 0.3
+    unix_now[0] = 1004.5
+    timed(None, frame="b")
+
+    # 成盒时跟踪状态和 HUD 变化，但不能采进观战画面的击杀数。
     im.state = "成盒"
-    im.tops = ["t1", "t2"]
+    im.tops = ["t1", "t2", "t3"]
     clock[0] += 0.3
     unix_now[0] = 1005.0
-    timed(None, frame="b")
+    timed(None, frame="a")
 
     # 模拟 start() 在 1012.0 才完成，验证回填使用事件真实时刻而非 flush 时刻(10.0)
     unix_now[0] = 1012.0
@@ -2508,7 +2584,7 @@ def async_start_backfill_checks(tmp):
         entered and max_dt < 0.2
         and ev_pairs == [("knocked", 0.0), ("assist_knock", 1.5), ("dead", 3.0)]
         and rec.hud_changes == [0.0, 3.0]
-        and kp_ts == [0.0, 3.0]
+        and kp_ts == [0.0, 2.5]
         and not any(w.is_alive() for w in m.workers)
     )
 
