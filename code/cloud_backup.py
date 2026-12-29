@@ -236,10 +236,10 @@ def backup_now(force=False, db_path=None, replace_device=None, replace_day=None)
             if hit:
                 return {"ok": True, "skipped": True, "matches": before.get("matches", 0), "size": before.get("size", 0)}
     raw, extras, info = _prepare_snapshot(db_path)
+    if not force and info["matches"] == 0:
+        # 自动备份静默跳过 0 局空库 不压缩不上传也不写入状态
+        return {"ok": True, "skipped": True, "reason": "empty", "matches": 0, "size": 0}
     extras_digest = hashlib.sha256(extras).hexdigest()
-    # 未初始化空库跳过自动上传 防新机未拉取前产生零局碎片
-    if not force and not before and info["matches"] == 0:
-        return {"ok": True, "skipped": True, "matches": 0, "size": 0}
     if not force and before_hash == info["hash"]:
         _record_idle_stamp(cache_key, db_path, acct_id, before_hash, pre_db_stamp, extras_digest)
         return {"ok": True, "skipped": True, "matches": info["matches"], "size": before.get("size", 0)}

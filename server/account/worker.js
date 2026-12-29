@@ -53,6 +53,7 @@ export const FAILS_PER_DAY = 20;
 export const GLOBAL_PER_HOUR = 300;
 export const GLOBAL_PER_DAY = 2000;
 export const KEEP_DAYS = 7;
+export const MAX_BACKUPS_PER_ACCOUNT = 15;
 export const MAX_BACKUP = 50 * 1024 * 1024;
 export const MAX_BACKUP_TOTAL = 1024 * 1024 * 1024;  // 一个账户所有电脑的备份加起来最多 1 GB（2026-12-04）
 export const MAX_SESSIONS = 20;      // 一个账户最多同时在几台电脑上登录，多了挤掉最久没用的
@@ -600,12 +601,22 @@ async function putBackup(env, request, me) {
   const day = new Date().toISOString().slice(0, 10);
   const prefix = backupPrefix(me.account.id, device);
   const key = prefix + day + ".gz";
-  // 传完以后这台电脑留哪几份（加上这一份的最近 KEEP_DAYS 份），算上别的电脑的，看总数超没超
+  // 统一计算单设备 KEEP_DAYS 主动槽位替换与账号级 MAX_BACKUPS_PER_ACCOUNT 淘汰集合
   const all = await listAll(env.SYNC, backupPrefix(me.account.id));
   const replaceTarget = replaceKey && replaceKey !== key && all.some((o) => o.key === replaceKey) ? replaceKey : null;
   const mine = [...new Set([...all.filter((o) => o.key.startsWith(prefix) && o.key !== replaceTarget).map((o) => o.key), key])].sort().reverse();
-  const keep = new Set(mine.slice(0, KEEP_DAYS));
-  const baseTotal = all.filter((o) => o.key !== key && o.key !== replaceTarget && (!o.key.startsWith(prefix) || keep.has(o.key)))
+  const evict = new Set(mine.slice(KEEP_DAYS).filter((k) => k !== key));
+  if (replaceTarget) evict.add(replaceTarget);
+  const survivors = all.filter((o) => o.key !== key && !evict.has(o.key));
+  const excess = survivors.length + 1 - MAX_BACKUPS_PER_ACCOUNT;
+  if (excess > 0) {
+    // 优先淘汰 0 局空库 再按上传时间与对象键升序淘汰全账号最旧备份
+    const rank = (o) => (o.customMetadata?.matches === "0" ? 0 : 1);
+    const timeOf = (o) => Number(o.customMetadata?.at) || 0;
+    survivors.sort((a, b) => rank(a) - rank(b) || timeOf(a) - timeOf(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    for (const o of survivors.slice(0, excess)) evict.add(o.key);
+  }
+  const baseTotal = all.filter((o) => o.key !== key && !evict.has(o.key))
     .reduce((sum, o) => sum + o.size, 0);
 
   let size;
@@ -671,9 +682,8 @@ async function putBackup(env, request, me) {
     await env.SYNC.put(key, body, { httpMetadata: { contentType: "application/gzip" }, customMetadata: meta });
     size = body.length;
   }
-  const toDelete = mine.slice(KEEP_DAYS);
-  if (replaceTarget && !toDelete.includes(replaceTarget)) toDelete.push(replaceTarget);
-  if (toDelete.length) await env.SYNC.delete(toDelete);
+  const old = [...evict];
+  for (let i = 0; i < old.length; i += 1000) await env.SYNC.delete(old.slice(i, i + 1000));
   return reply({ ok: true, day, at: Number(meta.at), size, replaced: Boolean(replaceTarget) });
 }
 

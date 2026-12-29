@@ -354,6 +354,8 @@ def _end_backup_op():
 
 @bp.post("/account/backup")
 def backup():
+    if account.state() is None:
+        return _fail(AccountError("还没登录"))
     merge_first = request.form.get("merge_first", "").strip() == "1"
     replace_device = request.form.get("replace_device", "").strip()
     replace_day = request.form.get("replace_day", "").strip()
@@ -361,6 +363,8 @@ def backup():
         return _fail(AccountError("请选择要叠加并更新的云端备份", code="bad_request"))
     if not merge_first and bool(replace_device) != bool(replace_day):
         return _fail(AccountError("替换备份槽位需要同时指定设备与日期", code="bad_request"))
+    if not merge_first and match_total() == 0 and request.form.get("confirm_empty") != "1":
+        return _fail(AccountError("当前本机仅有 0 局战绩，请确认后再上传空库"))
     busy_op = _begin_backup_op("备份")
     if busy_op is not None:
         return _fail(AccountError(f"正在{busy_op}，等一下"))

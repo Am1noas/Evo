@@ -590,11 +590,21 @@
 
     // ---------- 云备份 ----------
     var backupBtn = document.getElementById("backup-now");
-    if (backupBtn) backupBtn.addEventListener("click", function () {
-      var status = document.getElementById("backup-status");
+    if (backupBtn) backupBtn.addEventListener("click", async function () {
+      if (backupBtn.disabled) return;
+      var status = document.getElementById("backup-status"), total = {{ total|tojson }}, fields = {};
+      if (total === 0) {
+        if (!await window.evoConfirm({
+          title: "确认备份空数据库",
+          message: "当前本机仅有 0 局战绩，上传空库会占用云端备份名额。如果刚换电脑，建议先点「从云端恢复…」。确定仍要上传吗？",
+          confirmText: "仍要备份",
+          danger: true
+        })) return;
+        fields.confirm_empty = "1";
+      }
       busy(backupBtn, true, "正在备份…");
       say(status, "");
-      post("{{ url_for('account.backup') }}", {}).then(function (d) {
+      post("{{ url_for('account.backup') }}", fields).then(function (d) {
         if (d.ok) { location.reload(); return; }
         busy(backupBtn, false);
         say(status, d.text, true);

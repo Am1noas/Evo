@@ -7,7 +7,7 @@
 
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import worker, { NICK_WAIT_MS, beijingTime, squadMail, squadMailBody, FAILS_PER_DAY, GLOBAL_PER_DAY, GLOBAL_PER_HOUR, KEEP_DAYS, MAX_BACKUP_TOTAL, MAX_TRIES, SENDS_PER_HOUR, cleanEmail,
+import worker, { NICK_WAIT_MS, beijingTime, squadMail, squadMailBody, FAILS_PER_DAY, GLOBAL_PER_DAY, GLOBAL_PER_HOUR, KEEP_DAYS, MAX_BACKUPS_PER_ACCOUNT, MAX_BACKUP_TOTAL, MAX_TRIES, SENDS_PER_HOUR, cleanEmail,
   cleanText, newCode, newToken, oneEditApart, sha256, tc3Sign } from "./worker.js";
 
 const schema = readFileSync(new URL("./schema.sql", import.meta.url), "utf-8");
@@ -689,6 +689,75 @@ check(cleanText("一二三四五六七八九十一二三四五六七", 16).lengt
   const [s4] = await call(env, "PUT", "/v1/backup", { token: a.token, body: gzipBytes(5000), headers });
   check(s4 === 200 && env.SYNC.objects.size === KEEP_DAYS && !env.SYNC.objects.has(`b/${a.account.id}/${DEVICE_A}/2026-10-01.gz`),
         "这台电脑已经有 7 份：传完要删掉的最旧那份不算进去，照存，最旧的删掉");
+}
+
+// ---------- 云备份：账号级 MAX_BACKUPS_PER_ACCOUNT 份上限与 0 局空库优先淘汰 ----------
+{
+  check(MAX_BACKUPS_PER_ACCOUNT === 15, "账号级备份上限常量为 15 份");
+  const env = newEnv();
+  const [, a] = await signIn(env, "ghost@qq.com", DEVICE_A);
+  const ghostDev = (n) => `1${String(n).padStart(31, "0")}`;
+  const seed = (device, day, matches, at, fakeSize) => {
+    const k = `b/${a.account.id}/${device}/${day}.gz`;
+    const entry = { body: gzipBytes(40), customMetadata: { matches: String(matches), at: String(at), label: `PC-${device.slice(-2)}` } };
+    if (fakeSize !== undefined) entry.fakeSize = fakeSize;
+    env.SYNC.objects.set(k, entry);
+    return k;
+  };
+
+  // 预置 16 台幽灵设备备份：2 份时间戳更新的 0 局空库 + 14 份更早的有战绩备份（含 2 份同时间戳测 key 升序兜底）
+  const empty1 = seed(ghostDev(1), "2026-11-20", 0, 9000);
+  const empty2 = seed(ghostDev(2), "2026-11-21", 0, 9500);
+  const oldestTieA = seed(ghostDev(3), "2026-11-01", 12, 1000);
+  const oldestTieB = seed(ghostDev(4), "2026-11-01", 15, 1000);
+  const realKeys = [oldestTieA, oldestTieB];
+  for (let i = 5; i <= 16; i += 1) {
+    realKeys.push(seed(ghostDev(i), `2026-11-${String(i).padStart(2, "0")}`, i * 2, 1000 + i * 100));
+  }
+
+  // 第 17 台设备上传：总数从 17 收敛为 15，必须优先淘汰 2 份 0 局空库，保留全部 14 份更早的有战绩备份
+  const [s1, r1] = await call(env, "PUT", "/v1/backup", {
+    token: a.token,
+    body: gzipBytes(300),
+    headers: { "X-Evo-Device": DEVICE_A, "X-Evo-Matches": "50" },
+  });
+  check(s1 === 200 && r1.ok && env.SYNC.objects.size === MAX_BACKUPS_PER_ACCOUNT
+        && !env.SYNC.objects.has(empty1) && !env.SYNC.objects.has(empty2)
+        && realKeys.every((k) => env.SYNC.objects.has(k)),
+        "跨多幽灵设备超 15 份：收敛为 15 份，优先淘汰 0 局空库并保留更早的有战绩备份");
+
+  // 第 18 台设备登录上传：剩余全为有战绩备份，按上传时间升序再按 key 升序淘汰最旧 1 份（oldestTieA）
+  const [, a2] = await signIn(env, "ghost@qq.com", DEVICE_B);
+  const [s2] = await call(env, "PUT", "/v1/backup", {
+    token: a2.token,
+    body: gzipBytes(320),
+    headers: { "X-Evo-Device": DEVICE_B, "X-Evo-Matches": "60" },
+  });
+  check(s2 === 200 && env.SYNC.objects.size === MAX_BACKUPS_PER_ACCOUNT
+        && !env.SYNC.objects.has(oldestTieA) && env.SYNC.objects.has(oldestTieB),
+        "无 0 局空库时超 15 份：按上传时间与对象键升序淘汰全账号最旧备份");
+
+  // 已满 15 份时同设备同日覆盖上传：不误删其它备份
+  const [s2b] = await call(env, "PUT", "/v1/backup", {
+    token: a2.token,
+    body: gzipBytes(350),
+    headers: { "X-Evo-Device": DEVICE_B, "X-Evo-Matches": "61" },
+  });
+  check(s2b === 200 && env.SYNC.objects.size === MAX_BACKUPS_PER_ACCOUNT && env.SYNC.objects.has(oldestTieB),
+        "已满 15 份时同日覆盖：总数保持 15 份且不误淘汰其他设备备份");
+
+  // 待淘汰的大体积 0 局空库不计入 baseTotal，不得错误触发 413 too_big
+  env.SYNC.objects.delete(oldestTieB);
+  const hugeEmpty = seed(ghostDev(99), "2026-11-29", 0, 99999, MAX_BACKUP_TOTAL - 1000);
+  const deviceC = "c".repeat(32);
+  const [, a3] = await signIn(env, "ghost@qq.com", deviceC);
+  const [s3] = await call(env, "PUT", "/v1/backup", {
+    token: a3.token,
+    body: gzipBytes(5000),
+    headers: { "X-Evo-Device": deviceC, "X-Evo-Matches": "70" },
+  });
+  check(s3 === 200 && env.SYNC.objects.size === MAX_BACKUPS_PER_ACCOUNT && !env.SYNC.objects.has(hugeEmpty),
+        "待淘汰的超大 0 局空库不计入配额 baseTotal：不误报 too_big 并正常淘汰");
 }
 
 // ---------- 云备份：同账号授权下的安全槽位替换（先写后删、配额扣除、防跨账号越权与非法参数拒绝） ----------
