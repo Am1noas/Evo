@@ -119,6 +119,10 @@ const
   RunName = 'Evo Tracker';
   DataName = 'Evo Tracker Data';
   EvoMutex = 'Local\EvoTrackerApp';
+#ifndef REGISTER_ONLY
+  PrevAutostartName = 'EvoPrevAutostart';
+  PrevInstallLocationName = 'EvoPrevInstallLocation';
+#endif
 
 var
   DataDir: String;
@@ -276,6 +280,8 @@ end;
 
 var
   AutostartTaskReady: Boolean;
+  PrevAutostartCmd: String;
+  PrevInstallDir: String;
 
 { 重新安装（装过、"应用和功能"里有登记）时，勾选框照现在实际的样子：玩家在 Evo 里关掉过就不勾，免得重装又给打开。
   只在第一次看到这一页时设，玩家自己改了勾、退回去再进来不覆盖。静默安装时 Inno 也会走到这里（实测），
@@ -306,10 +312,67 @@ begin
   end;
 end;
 
+function NormDir(const Dir: String): String;
+begin
+  Result := Lowercase(RemoveBackslashUnlessRoot(Trim(Dir)));
+end;
+
+function AutostartTargetDir(const Cmd: String): String;
+var
+  S: String;
+  P: Integer;
+begin
+  Result := '';
+  S := Trim(Cmd);
+  if S = '' then
+    Exit;
+  if S[1] = '"' then begin
+    Delete(S, 1, 1);
+    P := Pos('"', S);
+    if P > 0 then
+      S := Copy(S, 1, P - 1);
+  end else begin
+    P := Pos(' ', S);
+    if P > 0 then
+      S := Copy(S, 1, P - 1);
+  end;
+  if S <> '' then
+    Result := ExtractFileDir(S);
+end;
+
+procedure CapturePrevInstallClues();
+var
+  Value: String;
+begin
+  PrevAutostartCmd := '';
+  PrevInstallDir := '';
+  if RegQueryStringValue(HKCU, RunKey, RunName, Value) then
+    PrevAutostartCmd := Trim(Value);
+  if RegQueryStringValue(HKCU, UninstallKey, 'InstallLocation', Value) then
+    PrevInstallDir := Trim(Value);
+end;
+
+procedure SavePrevInstallClues();
+var
+  NewDir, PrevDir: String;
+begin
+  NewDir := NormDir(ExpandConstant('{app}'));
+  PrevDir := NormDir(AutostartTargetDir(PrevAutostartCmd));
+  if (PrevAutostartCmd <> '') and (PrevDir <> '') and (PrevDir <> NewDir) then
+    RegWriteStringValue(HKCU, UninstallKey, PrevAutostartName, PrevAutostartCmd);
+  PrevDir := NormDir(PrevInstallDir);
+  if (PrevInstallDir <> '') and (PrevDir <> '') and (PrevDir <> NewDir) then
+    RegWriteStringValue(HKCU, UninstallKey, PrevInstallLocationName, RemoveBackslashUnlessRoot(PrevInstallDir));
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssPostInstall then
+  if CurStep = ssInstall then
+    CapturePrevInstallClues();
+  if CurStep = ssPostInstall then begin
     ApplyAutostart();
+    SavePrevInstallClues();
+  end;
 end;
 #endif
 

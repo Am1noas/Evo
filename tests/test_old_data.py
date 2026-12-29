@@ -150,6 +150,65 @@ def scan_checks():
     set_value(RUN_KEY, "Evo Tracker", f'"{s.exe}" --background')
     same, _ = s.scan()
     out["开机自启、指路文件指的就是现在这个：不问"] = same is None
+
+    s = Setup("prev_autostart")
+    old_exe = s.old_evo("Evo-0.7.6-win64", 88, "2026-12-01 20:30:00")
+    set_value(RUN_KEY, "Evo Tracker", f'"{s.exe}" --background')
+    set_value(UNINSTALL_KEY, "InstallLocation", f"{s.exe.parent}\\")
+    set_value(UNINSTALL_KEY, "EvoPrevAutostart", f'"{old_exe}" --background')
+    found_prev_run, logs_prev_run = s.scan()
+    old_exe.unlink()
+    app_settings.set_value(old_data.OFFER_KEY, None)
+    found_prev_gone, _ = s.scan()
+    out["安装前开机自启线索：Run 与 InstallLocation 均已覆写为新目录时，仍能发现旧压缩包版战绩（含旧 exe 已删）"] = (
+        found_prev_run is not None
+        and Path(found_prev_run["path"]) == s.root / "Evo-0.7.6-win64" / paths.DATA_NAME
+        and found_prev_run["games"] == 88
+        and found_prev_run["how"] == "安装前开机自启的 Evo"
+        and any("找到了 88 局" in m for m in logs_prev_run)
+        and found_prev_gone is not None
+        and found_prev_gone["games"] == 88)
+
+    s = Setup("prev_install")
+    old_inst = s.root / "OldInstall" / "Evo Tracker"
+    old_inst.mkdir(parents=True)
+    data_folder(old_inst.parent / paths.DATA_NAME, 42, "2026-12-02 18:10:00")
+    set_value(RUN_KEY, "Evo Tracker", f'"{s.exe}" --background')
+    set_value(UNINSTALL_KEY, "InstallLocation", f"{s.exe.parent}\\")
+    set_value(UNINSTALL_KEY, "EvoPrevInstallLocation", f"  {old_inst}\\  ")
+    found_prev_inst, _ = s.scan()
+    out["安装前旧安装目录线索：Run 与 InstallLocation 均已覆写为新目录时，仍能发现旧安装版战绩"] = (
+        found_prev_inst is not None
+        and Path(found_prev_inst["path"]) == old_inst.parent / paths.DATA_NAME
+        and found_prev_inst["games"] == 42
+        and found_prev_inst["how"] == "安装前的旧版本")
+
+    s = Setup("prev_same_dir")
+    set_value(RUN_KEY, "Evo Tracker", f'"{s.exe}" --background')
+    set_value(UNINSTALL_KEY, "InstallLocation", f"{s.exe.parent}\\")
+    set_value(UNINSTALL_KEY, "EvoPrevAutostart", f'"{s.exe}" --background')
+    set_value(UNINSTALL_KEY, "EvoPrevInstallLocation", f"{s.exe.parent}\\")
+    same_prev_cands = old_data.candidates(exe=s.exe, local_dir=s.local, run_key=RUN_KEY, uninstall_key=UNINSTALL_KEY)
+    same_prev_found, _ = s.scan()
+    out["安装前线索指向当前同目录：安全忽略，不产生候选或提示"] = same_prev_cands == [] and same_prev_found is None
+    return out
+
+
+def installer_clue_checks():
+    out = {}
+    iss_path = Path(__file__).resolve().parent.parent / "tools" / "evo.iss"
+    iss_text = iss_path.read_text(encoding="utf-8")
+    code_section = iss_text.split("[Code]", 1)[1] if "[Code]" in iss_text else ""
+    out["evo.iss 在 ssInstall 覆写前捕获原 Run 与 InstallLocation，并在 ssPostInstall 仅异目录写入辅助键"] = (
+        "EvoPrevAutostart" in code_section
+        and "EvoPrevInstallLocation" in code_section
+        and "ssInstall" in code_section
+        and "ssPostInstall" in code_section
+        and "RegQueryStringValue(HKCU, RunKey, RunName" in code_section
+        and "RegQueryStringValue(HKCU, UninstallKey, 'InstallLocation'" in code_section
+        and "RegWriteStringValue(HKCU, UninstallKey, PrevAutostartName" in code_section
+        and "RegWriteStringValue(HKCU, UninstallKey, PrevInstallLocationName" in code_section
+        and "PrevDir <> NewDir" in code_section)
     return out
 
 
@@ -232,7 +291,7 @@ def main():
     try:
         # 假电脑放在临时文件夹里：Evo 会把临时文件夹里的程序当成"在压缩包里直接打开的"、不看它旁边的数据，测试时不管这一条
         with mock.patch.object(paths, "_in_temp", return_value=False):
-            checks = {**scan_checks(), **answer_checks(), **panel_checks()}
+            checks = {**scan_checks(), **installer_clue_checks(), **answer_checks(), **panel_checks()}
     finally:
         remove_keys()
         app_settings.set_value(old_data.OFFER_KEY, None)
