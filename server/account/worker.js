@@ -565,6 +565,17 @@ async function putBackup(env, request, me) {
   const device = request.headers.get("X-Evo-Device") || "";
   if (!DEVICE.test(device)) return fail("bad_request");
   if (device !== me.session.device) return fail("device_mismatch", 401);
+  const replaceDevice = request.headers.get("X-Evo-Replace-Device");
+  const replaceDay = request.headers.get("X-Evo-Replace-Day");
+  let replaceKey = null;
+  if (replaceDevice !== null || replaceDay !== null) {
+    if (!replaceDevice || !replaceDay || !DEVICE.test(replaceDevice) || !DAY.test(replaceDay)) {
+      await request.body?.cancel().catch(() => {});
+      return fail("bad_request");
+    }
+    // 目标替换键固定在已鉴权当前账号前缀下 架构上杜绝跨账号越权删除
+    replaceKey = backupPrefix(me.account.id, replaceDevice) + replaceDay + ".gz";
+  }
   const rawLength = request.headers.get("Content-Length");
   const length = rawLength !== null && /^\d+$/.test(rawLength.trim()) ? Number(rawLength) : null;
   if (length !== null) {
@@ -591,9 +602,10 @@ async function putBackup(env, request, me) {
   const key = prefix + day + ".gz";
   // 传完以后这台电脑留哪几份（加上这一份的最近 KEEP_DAYS 份），算上别的电脑的，看总数超没超
   const all = await listAll(env.SYNC, backupPrefix(me.account.id));
-  const mine = [...new Set([...all.filter((o) => o.key.startsWith(prefix)).map((o) => o.key), key])].sort().reverse();
+  const replaceTarget = replaceKey && replaceKey !== key && all.some((o) => o.key === replaceKey) ? replaceKey : null;
+  const mine = [...new Set([...all.filter((o) => o.key.startsWith(prefix) && o.key !== replaceTarget).map((o) => o.key), key])].sort().reverse();
   const keep = new Set(mine.slice(0, KEEP_DAYS));
-  const baseTotal = all.filter((o) => o.key !== key && (!o.key.startsWith(prefix) || keep.has(o.key)))
+  const baseTotal = all.filter((o) => o.key !== key && o.key !== replaceTarget && (!o.key.startsWith(prefix) || keep.has(o.key)))
     .reduce((sum, o) => sum + o.size, 0);
 
   let size;
@@ -659,9 +671,10 @@ async function putBackup(env, request, me) {
     await env.SYNC.put(key, body, { httpMetadata: { contentType: "application/gzip" }, customMetadata: meta });
     size = body.length;
   }
-  const old = mine.slice(KEEP_DAYS);
-  if (old.length) await env.SYNC.delete(old);
-  return reply({ ok: true, day, at: Number(meta.at), size });
+  const toDelete = mine.slice(KEEP_DAYS);
+  if (replaceTarget && !toDelete.includes(replaceTarget)) toDelete.push(replaceTarget);
+  if (toDelete.length) await env.SYNC.delete(toDelete);
+  return reply({ ok: true, day, at: Number(meta.at), size, replaced: Boolean(replaceTarget) });
 }
 
 const BACKUP_KEY = /^b\/[0-9a-f]{32}\/([0-9a-f]{32})\/(\d{4}-\d{2}-\d{2})\.gz$/;

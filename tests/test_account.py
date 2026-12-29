@@ -163,10 +163,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if method == "PUT" and url.path == "/v1/backup":
             if Server.device_mismatch:  # 2026-12-06：设备编号对不上，和"钥匙失效"分开回
                 return self._send(401, {"ok": False, "error": "device_mismatch"})
+            rep_dev = self.headers.get("X-Evo-Replace-Device")
+            rep_day = self.headers.get("X-Evo-Replace-Day")
+            if (rep_dev is not None) != (rep_day is not None):
+                return self._send(400, {"ok": False, "error": "bad_request"})
             head = {k: self.headers.get(k) for k in ("X-Evo-Device", "X-Evo-Label", "X-Evo-Matches", "X-Evo-Last",
-                                                    "X-Evo-Version", "X-Evo-Schema", "Content-Type")}
-            Server.backups[(me["id"], head["X-Evo-Device"], "2026-12-01")] = (raw, head)
-            return self._send(200, {"ok": True, "day": "2026-12-01", "size": len(raw)})
+                                                    "X-Evo-Version", "X-Evo-Schema", "Content-Type",
+                                                    "X-Evo-Replace-Device", "X-Evo-Replace-Day")}
+            new_key = (me["id"], head["X-Evo-Device"], "2026-12-01")
+            Server.backups[new_key] = (raw, head)
+            replaced = False
+            if rep_dev and rep_day:
+                old_key = (me["id"], rep_dev, rep_day)
+                if old_key != new_key and old_key in Server.backups:
+                    Server.backups.pop(old_key, None)
+                    replaced = True
+            return self._send(200, {"ok": True, "day": "2026-12-01", "size": len(raw), "replaced": replaced})
         if url.path == "/v1/backups":
             items = [{"device": d, "day": day, "label": urllib.parse.unquote(h["X-Evo-Label"]),
                       "matches": int(h["X-Evo-Matches"]), "size": len(b), "at": 1, "last": h["X-Evo-Last"],
@@ -765,6 +777,112 @@ def match_sync_checks():
     return out
 
 
+def resume_and_replace_panel_checks():
+    """契约测试：空库登录账户页包含一键续传引导条，有战绩时支持叠加合并并替换指定云端主槽位且共享互斥"""
+    import panel_account
+    import panel_app
+
+    out = {}
+    db = storage.DB_PATH
+    other = db.with_name("main_home_pc.db")
+    conn = storage.connect(other)
+    _wipe(conn)
+    _game(conn, "Main", "2026-11-28", 1800)
+    _game(conn, "Main", "2026-11-29", 2200)
+    storage.sync_names(conn)
+    conn.close()
+
+    conn = storage.connect(db)
+    _wipe(conn)
+    conn.close()
+
+    account_store.release_primary_owner(account_store.primary_owner())
+    Server.codes["resume@qq.com"] = "123456"
+    me = account.login("resume@qq.com", "123456")
+    account_store.claim_primary_owner(me["id"], force_when_empty=True)
+    main_device = "b" * 32
+    main_day = "2026-11-29"
+    _upload(other, main_device, main_day, me)
+
+    panel_app.app.config.update(DB=db, TESTING=True)
+    client = panel_app.app.test_client()
+    token = panel_app.app.config["TOKEN"]
+    fetch = {"X-Evo-Fetch": "1"}
+
+    empty_page = client.get("/account").get_data(as_text=True)
+    listed = client.get("/account/backups", headers=fetch).get_json()
+    out["空库登录账户页：包含一键续传引导条并可探测云端最新有效备份"] = (
+        'id="backup-resume-banner"' in empty_page
+        and 'id="backup-resume-ok"' in empty_page
+        and "一键拉取最新战绩" in empty_page
+        and "暂不拉取" in empty_page
+        and listed["ok"]
+        and any(b["device"] == main_device and b["matches"] == 2 for b in listed["backups"])
+    )
+
+    # 临时电脑新增 1 局，调用 POST /account/backup (merge_first=1) 叠加合并并替换主槽位
+    conn = storage.connect(db)
+    _game(conn, "Main", "2026-12-01", 3100)
+    storage.sync_names(conn)
+    conn.close()
+    nonempty_page = client.get("/account").get_data(as_text=True)
+    with mock.patch.object(game_detect, "game_running", return_value=False):
+        res = client.post(
+            "/account/backup",
+            data={"token": token, "merge_first": "1", "replace_device": main_device, "replace_day": main_day},
+            headers=fetch,
+        ).get_json()
+    mine_key = (me["id"], account.device_id(), "2026-12-01")
+    old_key = (me["id"], main_device, main_day)
+    out["有战绩账户页：提供叠加更新主备份入口，POST /account/backup 先合并上传并清理旧槽位"] = (
+        'id="backup-replace-row"' in nonempty_page
+        and 'id="backup-replace-ok"' in nonempty_page
+        and "叠加并更新主备份" in nonempty_page
+        and res.get("ok") is True
+        and count(db) == 3
+        and mine_key in Server.backups
+        and Server.backups[mine_key][1].get("X-Evo-Matches") == "3"
+        and old_key not in Server.backups
+    )
+
+    # 共享状态互斥：备份与恢复不可并发执行
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_backup(*args, **kwargs):
+        started.set()
+        release.wait(timeout=3)
+        return {"ok": True, "matches": 3, "size": 2048}
+
+    holder = {}
+
+    def run_bg():
+        with panel_app.app.test_client() as bg_client:
+            holder["backup"] = bg_client.post("/account/backup", data={"token": token}, headers=fetch).get_json()
+
+    with mock.patch.object(cloud_backup, "backup_now", side_effect=slow_backup):
+        t = threading.Thread(target=run_bg)
+        t.start()
+        started.wait(timeout=2)
+        concurrent_restore = client.post(
+            "/account/restore",
+            data={"token": token, "device": account.device_id(), "day": "2026-12-01"},
+            headers=fetch,
+        )
+        release.set()
+        t.join(timeout=3)
+    out["云备份路由并发互斥：备份进行中拒绝并发恢复请求且锁外执行 IO"] = (
+        concurrent_restore.status_code == 400
+        and concurrent_restore.get_json().get("ok") is False
+        and holder.get("backup", {}).get("ok") is True
+        and hasattr(panel_account, "_backup_op_lock")
+    )
+
+    account.logout()
+    other.unlink(missing_ok=True)
+    return out
+
+
 def main():
     print("Evo 账户和云备份（登录、钥匙失效、改昵称、换邮箱、退出、注销、备份、没变不传、恢复、坏的备份、合并、账户页、侧边栏的账户块、左上角不放登录）")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -773,7 +891,7 @@ def main():
     account.ACCOUNT_URL = f"http://127.0.0.1:{server.server_address[1]}"  # 绝不连到真正的账户服务器
     try:
         checks = {**account_checks(), **backup_checks(), **panel_checks(), **merge_checks(), **login_prompt_checks(),
-                  **match_sync_checks()}
+                  **match_sync_checks(), **resume_and_replace_panel_checks()}
     finally:
         account.ACCOUNT_URL = url
         server.shutdown()
