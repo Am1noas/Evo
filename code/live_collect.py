@@ -967,7 +967,7 @@ class NoGameWatch:
             self.next_watched = NO_GAME_MINUTES * 60
             self.next_ask = None
             return None
-        gap = max(0.0, tick - self.last)
+        gap = max(0.0, tick - self.last) if self.last is not None else 0.0
         self.last = tick
         self.watched += min(gap, NO_GAME_GAP_SECONDS)
         self.skipped += max(0.0, gap - NO_GAME_GAP_SECONDS)
@@ -1999,6 +1999,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
             calibration_only = False
             on_summary = on_xp = False
             fg_ok = fg_gate.check() if camera.method not in ("wgc", "obs") else True
+            in_match.saw_game = False  # 只表示这一轮确实看到本人或观战 没图和待确认时不沿用上轮命中
             if fg_ok is False:
                 slow.lap("前台检查")
                 now = datetime.now()
@@ -2065,6 +2066,9 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
             seasons.check_mode(now, refresh)
             if frame is None or not feed.fresh:
                 seasons.skip_frame()
+            if fg_paused or not feed.fresh:
+                # 缓存交给 StaleWatch 没有新画面这段不计入有图却没认出的时长
+                no_game.last = None
             if fg_paused:
                 fg_paused = False
                 if fg_pause_at is not None:
@@ -2073,8 +2077,12 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 if status is not None:
                     status["fg_paused"] = False
                 log(f"[{now:%H:%M:%S}] 游戏回到前台，恢复识别")
-            if frame is not None:
+            if frame is None:
+                if not recording_failed:
+                    recording_step("推进尾录", recording.tick_tail)
+            else:
                 frames += 1
+                new_picture = feed.fresh and not feed.dark
                 size = frame.shape[1::-1]
                 live_cal.discard_hud_frames_if_size_changed(size)
                 fitted = False
@@ -2112,12 +2120,15 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                     screen_rois.clear()
                     roi_rev += 1
                     refresh_rois = True
-                view = hud.player_view(frame) if in_match.active else None
+                view = hud.player_view(frame) if in_match.active and new_picture else None
                 own_legend = view[0] if view else None
                 hud_seen = hud_seen or own_legend is not None
                 context = (detector.lang, detector.locked, detector.choice, environment, roi_rev)
                 confirm_squad_out = False
-                if own_legend is not None:
+                # 此处有意为之 本人 HUD 已跳过画面分类 重用这张图或黑帧时也不另认成结算
+                if feed.dark or (not feed.fresh and in_match.active and not have_screen):
+                    screen, have_screen, screen_key = None, False, None
+                elif own_legend is not None:
                     # 此处有意为之 认出自己 HUD 时跳过画面检测 清空缓存上下文防后续静态帧复用假 None
                     screen, have_screen, screen_key = None, False, None
                     squad_out_pending = False
@@ -2153,23 +2164,23 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                         hud.field_rois, hud_profiles = hud_resolved.field_rois, hud_resolved.profile_ids
                 slow.lap("认画面")
                 match_updated = False
+                can_sample_hud = screen is None and new_picture and not seasons.on and not packs.active
                 if screen in END_SCREENS and in_match.active:
                     # 赛后画面先结束对局，当帧即可参与校准探测。
                     _guard_db(in_match.update, "squad_out" if confirm_squad_out else screen, frame, now)
                     match_updated = True
-                elif screen is None and not in_match.active and feed.fresh and not seasons.on and not packs.active:
+                elif can_sample_hud and not in_match.active:
                     # 没认出开局横幅时先查自己的 HUD，进入对局的这帧也不能跑校准 OCR。
                     _guard_db(summary.update, False, frame, now)
                     _guard_db(in_match.update, screen, frame, now)
                     match_updated = True
                 sampled_hud = False
-                can_sample_hud = screen is None and feed.fresh and not seasons.on and not packs.active
                 if can_sample_hud and match_updated:
                     sampled_hud = sample_hud(frame, now, tick, game_ratio, bars)
                 hud_busy = in_match.active or (screen is None and in_match.saw_game)
                 lobby_rois = None
                 calibrated_xp_rois = None
-                if not hud_busy and not sampled_hud and feed.fresh and not seasons.on and not packs.active:
+                if not hud_busy and not sampled_hud and new_picture and not seasons.on and not packs.active:
                     if screen is None:
                         if found := probe_unknown_page(frame, game_ratio, bars, tick):
                             screen, language, calibrated = found
@@ -2206,7 +2217,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 if hud_busy or sampled_hud:
                     live_cal.reset_probe_baseline()
                     live_cal.restart_probes()
-                elif feed.fresh and not seasons.on and (screen is not None or not packs.active):
+                elif new_picture and not seasons.on and (screen is not None or not packs.active):
                     calibrated = live_cal.maybe_calibrate_summary(frame, screen=screen, in_match=False, language=lang,
                                                                   bars=bars, aspect=game_ratio, now_ts=tick)
                     if calibrated is not None:
@@ -2251,12 +2262,13 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 if squad_out_pending and view and view[1]:
                     # 战绩还在等全队淘汰确认，录像从首帧就要排除观战，下一帧标签可能闪断。
                     in_match.spectator_view = True
-                if not match_updated and not squad_out_pending:
+                # 静止页面仍可收尾 同一张 HUD 不重复投票 确认复活或撤销结算
+                if not match_updated and not squad_out_pending and (screen is not None or new_picture):
                     _guard_db(in_match.update, screen, frame, now, player_view=view)
                     if can_sample_hud and in_match.active:
                         sample_hud(frame, now, tick, game_ratio, bars)
                 # 这些帧不记新事件。观战残字的跟踪和录像的开录、收尾照常推进。
-                in_match.skip_highlight_frame = not feed.fresh or feed.dark or squad_out_pending
+                in_match.skip_highlight_frame = not new_picture or squad_out_pending
                 slow.lap("对局中的数据")
                 if not recording_failed:
                     recording_step("更新", recording.update, screen, in_match, frame)
@@ -2323,7 +2335,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                               in_match=in_match.active or in_match.saw_game,
                               screen=screen, season_importing=seasons.on)
                 slow.lap("数据页、画面比例和开箱")
-                if screen is not None or in_match.saw_game:
+                seen = new_picture and (screen is not None or in_match.saw_game)
+                if seen:
                     last_seen, warned = tick, False
                 elif not warned and tick - last_seen > NO_SCREEN_WARNING_MINUTES * 60:
                     snapshot = _format_no_screen_snapshot(camera.label, frames, feed.stale, feed.black)
@@ -2331,8 +2344,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                         f"经验值页）[{snapshot}]。请先核对游戏显示模式是否切为「无边框窗口」、确认游戏在主显示器且画面铺满，"
                         "如已确认设置正常仍持续无法识别，可在 Evo 反馈页提交日志以便排查")
                     warned = True
-                action = no_game.update(screen is not None or in_match.saw_game, in_match.active, tick, now,
-                                        dx_warnings.losses, camera.label)
+                action = no_game.update(seen, in_match.active, tick, now, dx_warnings.losses,
+                                        camera.label) if feed.fresh else None
                 if action == "restart":
                     if camera.method == "obs":
                         log("⚠ OBS 截屏重建后仍未看到游戏画面，请检查 OBS 中 Apex 游戏捕获源是否可见或已捕获到画面")
