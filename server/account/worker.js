@@ -566,6 +566,17 @@ async function putBackup(env, request, me) {
   const device = request.headers.get("X-Evo-Device") || "";
   if (!DEVICE.test(device)) return fail("bad_request");
   if (device !== me.session.device) return fail("device_mismatch", 401);
+  const replaceDevice = request.headers.get("X-Evo-Replace-Device");
+  const replaceDay = request.headers.get("X-Evo-Replace-Day");
+  let replaceKey = null;
+  if (replaceDevice !== null || replaceDay !== null) {
+    if (!replaceDevice || !replaceDay || !DEVICE.test(replaceDevice) || !DAY.test(replaceDay)) {
+      await request.body?.cancel().catch(() => {});
+      return fail("bad_request");
+    }
+    // 目标替换键固定在已鉴权当前账号前缀下 架构上杜绝跨账号越权删除
+    replaceKey = backupPrefix(me.account.id, replaceDevice) + replaceDay + ".gz";
+  }
   const rawLength = request.headers.get("Content-Length");
   const length = rawLength !== null && /^\d+$/.test(rawLength.trim()) ? Number(rawLength) : null;
   if (length !== null) {
@@ -590,10 +601,12 @@ async function putBackup(env, request, me) {
   const day = new Date().toISOString().slice(0, 10);
   const prefix = backupPrefix(me.account.id, device);
   const key = prefix + day + ".gz";
-  // 统一计算单设备 KEEP_DAYS 与账号级 MAX_BACKUPS_PER_ACCOUNT 淘汰集合
+  // 统一计算单设备 KEEP_DAYS 主动槽位替换与账号级 MAX_BACKUPS_PER_ACCOUNT 淘汰集合
   const all = await listAll(env.SYNC, backupPrefix(me.account.id));
-  const mine = [...new Set([...all.filter((o) => o.key.startsWith(prefix)).map((o) => o.key), key])].sort().reverse();
+  const replaceTarget = replaceKey && replaceKey !== key && all.some((o) => o.key === replaceKey) ? replaceKey : null;
+  const mine = [...new Set([...all.filter((o) => o.key.startsWith(prefix) && o.key !== replaceTarget).map((o) => o.key), key])].sort().reverse();
   const evict = new Set(mine.slice(KEEP_DAYS).filter((k) => k !== key));
+  if (replaceTarget) evict.add(replaceTarget);
   const survivors = all.filter((o) => o.key !== key && !evict.has(o.key));
   const excess = survivors.length + 1 - MAX_BACKUPS_PER_ACCOUNT;
   if (excess > 0) {
@@ -671,7 +684,7 @@ async function putBackup(env, request, me) {
   }
   const old = [...evict];
   for (let i = 0; i < old.length; i += 1000) await env.SYNC.delete(old.slice(i, i + 1000));
-  return reply({ ok: true, day, at: Number(meta.at), size });
+  return reply({ ok: true, day, at: Number(meta.at), size, replaced: Boolean(replaceTarget) });
 }
 
 const BACKUP_KEY = /^b\/[0-9a-f]{32}\/([0-9a-f]{32})\/(\d{4}-\d{2}-\d{2})\.gz$/;
