@@ -333,6 +333,10 @@ def _size(n):
 
 @bp.post("/account/backup")
 def backup():
+    if account.state() is None:
+        return _fail(AccountError("还没登录"))
+    if match_total() == 0 and request.form.get("confirm_empty") != "1":
+        return _fail(AccountError("当前本机仅有 0 局战绩，请确认后再上传空库"))
     try:
         result = cloud_backup.backup_now(force=True)
     except AccountError as e:

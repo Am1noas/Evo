@@ -234,13 +234,109 @@ def hash_before_compress_and_change_upload_checks(folder):
     return out
 
 
+def empty_db_guard_checks(folder):
+    """契约测试 3：0 局空库自动备份静默跳过不压缩不上传不写状态，force=True 与新增对局放行，面板后端拒绝未确认空库"""
+    out = {}
+    _reset_settings()
+    acct = {"id": "c" * 32, "email": "c@example.com", "nickname": "丙"}
+    db_path = folder / "empty_guard.db"
+    storage.connect(db_path).close()
+    account_store.sync_db_owner(db_path, acct["id"])
+    app_settings.set_value(cloud_backup.DISPLAY_NAMES_KEY, {db_path.name: {"1": "空库展示名"}})
+
+    uploads = []
+
+    def fake_call(method, path, data=None, headers=None, **kwargs):
+        uploads.append((method, path, len(data or b""), dict(headers or {})))
+        return {"ok": True, "day": "2026-12-12"}
+
+    cache_key = (acct["id"], cloud_backup._stamp_key(db_path))
+    with mock.patch.object(account, "state", return_value=acct), \
+            mock.patch.object(account, "device_id", return_value="f" * 32), \
+            mock.patch.object(account, "device_label", return_value="CafePC"), \
+            mock.patch.object(account, "call", side_effect=fake_call), \
+            mock.patch.object(game_detect, "game_running", return_value=False):
+        with mock.patch.object(gzip, "GzipFile", wraps=gzip.GzipFile) as spy_gzip:
+            auto_res = cloud_backup.backup_now(force=False, db_path=db_path)
+            with cloud_backup._stamp_lock:
+                has_stamp = cache_key in cloud_backup._idle_stamps
+            auto_skip_ok = (
+                auto_res == {"ok": True, "skipped": True, "reason": "empty", "matches": 0, "size": 0}
+                and spy_gzip.call_count == 0
+                and len(uploads) == 0
+                and cloud_backup.last(acct["id"]) is None
+                and not has_stamp
+            )
+
+        # force=True 保持放行能力 供手动二次确认后上传
+        with mock.patch.object(gzip, "GzipFile", wraps=gzip.GzipFile) as spy_gzip:
+            force_res = cloud_backup.backup_now(force=True, db_path=db_path)
+            force_ok = (
+                force_res is not None and force_res.get("ok") is True and not force_res.get("skipped")
+                and force_res.get("matches") == 0
+                and spy_gzip.call_count == 1
+                and len(uploads) == 1
+            )
+
+        # 清理上次记录并新增 1 局后 自动备份立即恢复上传
+        cloud_backup.clear_last(acct["id"])
+        uploads.clear()
+        conn = storage.connect(db_path)
+        try:
+            _add_match(conn, "2026-12-12 20:00:00", "玩家丙", damage=900)
+        finally:
+            conn.close()
+        with mock.patch.object(gzip, "GzipFile", wraps=gzip.GzipFile) as spy_gzip:
+            after_match = cloud_backup.backup_now(force=False, db_path=db_path)
+            after_match_ok = (
+                after_match is not None and after_match.get("ok") is True and not after_match.get("skipped")
+                and after_match.get("matches") == 1
+                and spy_gzip.call_count == 1
+                and len(uploads) == 1
+            )
+
+    # 桌面面板后端兜底：0 局未携带 confirm_empty=1 时拒绝上传 携带后放行调用 backup_now(force=True)
+    from flask import Flask
+    import panel_account
+
+    app = Flask(__name__)
+    app.secret_key = "test-empty-backup"
+    app.register_blueprint(panel_account.bp)
+    with mock.patch.object(account, "state", return_value=acct), \
+            mock.patch.object(panel_account, "match_total", return_value=0), \
+            mock.patch.object(cloud_backup, "backup_now", return_value={"ok": True, "matches": 0, "size": 1024}) as spy_now:
+        client = app.test_client()
+        denied = client.post("/account/backup", data={})
+        denied_body = denied.get_json() or {}
+        denied_ok = (
+            denied.status_code == 400
+            and denied_body.get("ok") is False
+            and "0" in (denied_body.get("text") or "")
+            and spy_now.call_count == 0
+        )
+        allowed = client.post("/account/backup", data={"confirm_empty": "1"})
+        allowed_body = allowed.get_json() or {}
+        allowed_ok = (
+            allowed.status_code == 200
+            and allowed_body.get("ok") is True
+            and spy_now.call_count == 1
+            and spy_now.call_args.kwargs.get("force") is True
+        )
+
+    out["0 局空库防护：自动备份静默跳过不压缩不上传，force=True 与新局放行，面板后端拒收未确认空库"] = (
+        auto_skip_ok and force_ok and after_match_ok and denied_ok and allowed_ok
+    )
+    return out
+
+
 def main():
-    print("云备份空闲指纹短路与先哈希后压缩契约测试")
+    print("云备份空闲指纹短路、先哈希后压缩与空库防护契约测试")
     with tempfile.TemporaryDirectory(prefix="evo-test-cloud-backup-") as tmp:
         folder = Path(tmp)
         checks = {
             **idle_fingerprint_short_circuit_checks(folder),
             **hash_before_compress_and_change_upload_checks(folder),
+            **empty_db_guard_checks(folder),
         }
     _reset_settings()
     return report(checks)
