@@ -185,5 +185,10 @@ class CalibrationContractTest(unittest.TestCase):
         self.assertEqual(storage.readings_of(conn_div, mid_div, "rank_division"), [])
 
 
+def main() -> bool:
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(CalibrationContractTest)
+    return unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
+
+
 if __name__ == "__main__":
-    unittest.main()
+    raise SystemExit(0 if main() else 1)

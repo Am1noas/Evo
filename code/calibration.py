@@ -236,17 +236,18 @@ def _check_rp(conn, reading, log):
     ids = "、".join(str(m["match_id"]) for m in ranked)
     rest = diff - known
     cross = prev["rank_tier"] != reading["rank_tier"]
-    window_candidates = [m for m in window_games if m["mode"] in (None, modes.RANKED)]
-    got = _missing_rp(
-        Point(prev["read_at"], prev["score"], prev["rank_tier"], None),
-        window_candidates,
-        Point(reading["read_at"], reading["score"], reading["rank_tier"], None),
-    )
-    if got is not None:
-        m, rp = got
-        if _write_calibrated_rp(conn, m, rp, reading["read_at"], log=log) is not None:
-            log(f"{head}，编号 {m['match_id']} 没有 RP，用差值补上 {rp:+d}")
-            return
+    if len(missing) == 1:
+        window_candidates = [m for m in window_games if m["mode"] in (None, modes.RANKED)]
+        got = _missing_rp(
+            Point(prev["read_at"], prev["score"], prev["rank_tier"], None),
+            window_candidates,
+            Point(reading["read_at"], reading["score"], reading["rank_tier"], None),
+        )
+        if got is not None:
+            m, rp = got
+            if _write_calibrated_rp(conn, m, rp, reading["read_at"], log=log) is not None:
+                log(f"{head}，编号 {m['match_id']} 没有 RP，用差值补上 {rp:+d}")
+                return
     sums = f"中间 {len(ranked)} 局（编号 {ids}）RP 加起来 {known:+d}" + \
         (f"，其中 {len(missing)} 局没读到 RP" if missing else "")
     if not rest:
