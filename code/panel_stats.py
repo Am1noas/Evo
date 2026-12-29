@@ -169,7 +169,7 @@ def stats(part=None):
         show_maps=show_maps,
         map_rows=map_table(in_range) if show_maps else [],
         unknown_map=UNKNOWN_MAP_FILTER,
-        # 六维图只在卡片那页（完整的表格页没有）；只算排位局，选了匹配、外卡、其他时不画
+        # 六维图只在卡片那页 完整的表格页没有 只算排位局 选了匹配 外卡 自定义 其他时不画
         radar=None if not personal_main or mode_key != modes.RANKED else radar_card(rank_rows, in_range, rank_lobby),
         review_count=storage.count_review(db(), names, account_id=acct_id),
     )

@@ -155,7 +155,7 @@ def stat_cards(rows):
     ]
 
 
-KD_MODES = (modes.RANKED, modes.PUBS, modes.WILDCARD)  # 保留的按模式 KD 汇总口径（个人页现在只算当前模式）
+KD_MODES = (modes.RANKED, modes.PUBS, modes.WILDCARD, modes.CUSTOM)  # 保留的按模式 KD 汇总口径（个人页现在只算当前模式）
 SERIES_W, SERIES_H = CHART_W, CHART_H  # 这两条曲线（伤害、KD）的坐标范围，和 RP 走势同一套，网页上按卡片宽度拉伸
 
 
@@ -291,7 +291,7 @@ def _kd_curve(rows):
 
 
 def mode_kd(rows):
-    """按全部 / 排位 / 匹配 / 外卡各算一份 KD、伤害和曲线（保留用于口径校验；个人页用 combat_summary 只算当前模式）。"""
+    """按全部 / 排位 / 匹配 / 外卡 / 自定义各算一份 KD、伤害和曲线（保留用于口径校验；个人页用 combat_summary 只算当前模式）。"""
     valid = [r for r in rows if in_stats(r)]
     out = {}
     for key in ("all",) + KD_MODES:

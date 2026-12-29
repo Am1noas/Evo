@@ -347,7 +347,11 @@ def update(match_id):
             errors.append(f"{label}选项无效")
         else:
             fields[name] = value or None
+    custom = fields.get("mode", row["mode"]) == modes.CUSTOM
     for name, (label, low, high) in EDITABLE.items():
+        if name == "rp_delta" and custom:
+            fields.update(rp_delta=None, rp_source=None, rank_tier=None, rank_division=None, rank_progress=None)
+            continue
         raw = request.form.get(name, "").strip().replace(",", "").replace("−", "-")
         if raw == "":
             fields[name] = None

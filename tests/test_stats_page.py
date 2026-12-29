@@ -799,7 +799,7 @@ def kd_checks():
     mode_labels = re.findall(r'>([^<>]+)</a>', re.search(r'aria-label="模式">(.*?)</div>', page, re.S).group(1))
     out["个人统计默认显示当前排位模式，不再把排位和匹配拆成两列"] = (
         "排位 / 匹配分开看" not in page and "stats-kd-row" not in page
-        and mode_labels == ["排位", "匹配", "外卡", "其他"]
+        and mode_labels == ["排位", "匹配", "外卡", "自定义", "其他"]
         and 'data-combat-stat="games"' in card and "3.00" in card and "1,075" in card
         and "3.20" not in card)
     out["总览三条曲线（K/D、伤害、平均击倒伤害）带 Dot、网格和悬浮提示，游玩局数日历热力图在统计卡和曲线之间"] = (
@@ -853,6 +853,30 @@ def kd_checks():
     out["选中排位只显示排位，选中其他也显示当前模式而不是空 KD 模块"] = (
         "3.00" in combat_card(page_ranked_only) and 'id="h-combat"' in page_other_only
         and "排位 / 匹配分开看" not in page_ranked_only)
+    storage.insert_match(db, {"ended_at": "2026-11-25 19:00:00", "mode": "custom", "placement": 4,
+                              "kills": 5, "damage": 1111, "player_name": "测试玩家", "needs_review": 0})
+    data_custom = panel_charts.mode_kd(storage.all_matches(db, ["测试玩家"]))
+    custom = client.get("/stats?range=all&mode=custom").get_data(as_text=True)
+    custom_card = combat_card(custom)
+    ranked_after_custom = combat_card(client.get("/stats?range=all").get_data(as_text=True))
+    out["自定义单独筛选，不混入排位，mode_kd 与总览卡片口径正确"] = (
+        data_custom["custom"]["name"] == "自定义"
+        and data_custom["custom"]["numbers"]["kd"] == "5.00"
+        and data_custom["custom"]["avg_damage"] == "1,111"
+        and 'data-combat-stat="games"' in custom_card and "5.00" in custom_card and "1,111" in custom_card
+        and 'id="radar-card"' not in custom
+        and "3.00" in ranked_after_custom and "1,111" not in ranked_after_custom)
+    mid = storage.insert_match(db, {"ended_at": "2026-11-25 20:00:00", "mode": "ranked", "placement": 3,
+                                    "player_name": "测试玩家", "account_id": mine, "rp_delta": 42,
+                                    "rank_tier": "钻石", "rank_division": "II"})
+    saved = client.post(f"/matches/{mid}/update", data={
+        "token": panel_app.app.config["TOKEN"], "mode": "custom", "placement": "3", "rp_delta": "42",
+        "map": "世界尽头", "next": "/matches"})
+    edited = storage.get_match(db, mid)
+    out["手动改为自定义，保留地图和名次，清除排位数据"] = (
+        saved.status_code == 302 and edited["mode"] == "custom" and edited["placement"] == 3
+        and edited["map"] == "世界尽头" and edited["rp_delta"] is None and edited["rank_tier"] is None
+        and edited["rank_division"] is None)
     db.close()
     return out
 
@@ -1322,15 +1346,15 @@ def main():
         "\"全部账号\"时算上小号的局（小白 5 局）": (cells(all_accounts, "小白") or [None, None])[1] == "5",
         "传奇组合：没有认出全队传奇的局时写明": "还没有认出全队传奇的对局" in lonely_team,
         "没有可列的队友时也没有 RP 走势的大图": "h-curves" not in lonely_mates,
-        "个人统计的模式筛选只留排位、匹配、外卡、其他，没有全部":
+        "个人统计的模式筛选只留排位、匹配、外卡、自定义、其他，没有全部":
             re.findall(r">([^<>]+)</a>", re.findall(r'aria-label="模式">(.*?)</div>', stats_wild, re.S)[0])
-            == ["排位", "匹配", "外卡", "其他"],
-        "六维图默认排位时有；选了匹配、外卡、其他时没有（不画空卡片）":
+            == ["排位", "匹配", "外卡", "自定义", "其他"],
+        "六维图默认排位时有；选了匹配、外卡、自定义、其他时没有（不画空卡片）":
             all('id="radar-card"' in html for html in (stats_all, stats_ranked))
             and not any('id="radar-card"' in html for html in (stats_pubs, stats_wild, stats_other)),
         "总览页支持模式筛选，联动统计横栏与传奇表现，切换范围和自选日期保留 mode，且排位专属模块标示仅排位":
             re.findall(r">([^<>]+)</a>", re.findall(r'aria-label="模式">(.*?)</div>', overview_all, re.S)[0])
-            == ["全部", "排位", "匹配", "外卡", "其他"]
+            == ["全部", "排位", "匹配", "外卡", "自定义", "其他"]
             and overview_mode_ok and overview_legend_ok and overview_ranked_scope_tags
             and 'href="/?range=30&amp;mode=wildcard"' in overview_wild
             and '<input type="hidden" name="mode" value="wildcard">' in overview_wild
