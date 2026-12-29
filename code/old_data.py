@@ -31,6 +31,8 @@ import paths
 
 OFFER_KEY = "old_data_offer"  # settings.json：找到的以前的战绩 {"path", "games", "last", "how"}；没有 / 问过了是 None
 DECLINED_KEY = "old_data_declined"  # settings.json：玩家说过"不用"的那几份（文件夹路径）
+PREV_AUTOSTART_VALUE = "EvoPrevAutostart"
+PREV_INSTALL_LOCATION_VALUE = "EvoPrevInstallLocation"
 
 
 def _key(path):
@@ -46,13 +48,22 @@ def _games(folder):
     return (info or {}).get("games") or 0
 
 
-def _registered_data_dir(key_path):
-    """"应用和功能"里安装版登记的数据文件夹（EvoDataDir，installed.sync_registry 写的）；没有返回 None。"""
+def _read_uninstall_value(key_path, name):
+    """读"应用和功能"登记里的字符串值；没有或读不到返回 None。"""
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
-            value = winreg.QueryValueEx(key, "EvoDataDir")[0]
+            value = winreg.QueryValueEx(key, name)[0]
     except OSError:
         return None
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
+
+
+def _registered_data_dir(key_path):
+    """"应用和功能"里安装版登记的数据文件夹（EvoDataDir，installed.sync_registry 写的）；没有返回 None。"""
+    value = _read_uninstall_value(key_path, "EvoDataDir")
     return Path(value) if value else None
 
 
@@ -76,12 +87,20 @@ def candidates(exe=None, local_dir=None, run_key=None, uninstall_key=None):
     other = autostart.target(autostart._read(run_key))
     if other is not None:
         data_of(other.parent, "开机自启的 Evo")
+    prev_other = autostart.target(_read_uninstall_value(uninstall_key, PREV_AUTOSTART_VALUE))
+    if prev_other is not None:
+        data_of(prev_other.parent, "安装前开机自启的 Evo")
     pointer = paths.read_pointer(local_dir / paths.POINTER_NAME)
     if pointer is not None:
         found.append((pointer, "C 盘的指路文件"))
     registered = installed.registered(uninstall_key)
     if registered and registered["location"]:
         data_of(registered["location"], "安装版")
+    prev_location = _read_uninstall_value(uninstall_key, PREV_INSTALL_LOCATION_VALUE)
+    if prev_location:
+        prev_dir = prev_location.rstrip("\\/")
+        if prev_dir:
+            data_of(prev_dir, "安装前的旧版本")
     data_dir = _registered_data_dir(uninstall_key)
     if data_dir is not None:
         found.append((data_dir, "安装版登记的数据文件夹"))
