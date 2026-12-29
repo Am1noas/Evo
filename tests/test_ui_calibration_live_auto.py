@@ -283,11 +283,11 @@ class LiveAutoTests(unittest.TestCase):
             self.assertEqual(sum(call.kwargs["screen"] == "squad_out" for call in probe.call_args_list), 2)
         saved, = self.store.list_profiles("summary")
         self.assertTrue(saved.verified)
-        self.assertIsNone(saved.game_aspect)
-        self.assertFalse(self.resolver.resolve_summary(HD, "en", 16 / 11).active)
-        for runtime_aspect in (4 / 3, 16 / 9, 21 / 9):
-            resolved = self.resolver.resolve_summary(HD, "en", runtime_aspect)
-            self.assertTrue(resolved.active)
+        self.assertEqual(saved.game_aspect, round(16 / 9, 6))
+        for runtime_aspect in (16 / 11, 4 / 3, 21 / 9):
+            self.assertFalse(self.resolver.resolve_summary(HD, "en", runtime_aspect).active)
+        resolved = self.resolver.resolve_summary(HD, "en", 16 / 9)
+        self.assertTrue(resolved.active)
         self.assertEqual(first_summary_box, [resolved.field_rois, resolved.field_rois])
         self.assertEqual([(row["placement"], row["kills"], row["damage"]) for row in rows], [(4, 3, 1250)])
 
