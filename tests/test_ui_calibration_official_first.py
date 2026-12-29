@@ -213,6 +213,77 @@ class OfficialFirstTests(unittest.TestCase):
             self.assertFalse(resolver.resolve_summary(HD, "en", WIDE).active)
             token.assert_called_once()
 
+    def test_legacy_fitted_aspect_profile_isolated_across_official_aspects(self):
+        from ui_calibration import state
+        from ui_calibration.resolver import matches_profile_aspect
+
+        qhd = (2560, 1440)
+        roi = (200, 300, 420, 160)
+        lobby_field = FieldCalibration("lobby_panel", image_to_normalized(roi, qhd), roi,
+                                       source="assisted", verified=True, user_confirmed=True)
+        now = "2026-12-11T00:00:00+00:00"
+        legacy_4_3 = CalibrationProfile(
+            "lobby-legacy-4x3", qhd, (0, 0, *qhd), {"lobby_panel": lobby_field}, now, now,
+            page_type="lobby", language="zh-CN", source="assisted", verified=True, game_aspect=None,
+            official_fingerprint=PAGE_FINGERPRINTS["lobby"]("zh-CN"),
+            metadata={"fitted_aspect": 4 / 3, "saved_in_calibration_center": True},
+        )
+        self.store.save(legacy_4_3)
+        resolver = self.resolver()
+        state_path = self.root / "state.json"
+        manager = LiveCalibrationManager(store=self.store, resolver=resolver, engine=object(), log=Mock(),
+                                         state_path=state_path)
+
+        self.assertFalse(matches_profile_aspect(legacy_4_3, 16 / 9))
+        self.assertTrue(matches_profile_aspect(legacy_4_3, 4 / 3))
+        self.assertFalse(resolver.resolve_lobby(qhd, "zh-CN", 16 / 9).active)
+        self.assertTrue(resolver.resolve_lobby(qhd, "zh-CN", 4 / 3).active)
+        self.assertIsNone(manager.fitted_geometry(qhd, language="zh-CN", aspect=16 / 9))
+        self.assertEqual(manager.fitted_geometry(qhd, language="zh-CN", aspect=4 / 3), (4 / 3, None))
+        status_16_9 = state.build_calibration_status(self.store, state_path, screen_size=qhd, aspect=16 / 9)
+        status_4_3 = state.build_calibration_status(self.store, state_path, screen_size=qhd, aspect=4 / 3)
+        self.assertFalse(status_16_9["lobby_ready"])
+        self.assertTrue(status_4_3["lobby_ready"])
+
+        legacy_no_fit = profile("legacy-no-fit", qhd, language="zh-CN")
+        pack_profile = profile("auto-pack", qhd, page="pack", language="zh-CN", fitted_aspect=4 / 3)
+        self.assertTrue(matches_profile_aspect(legacy_no_fit, 16 / 9))
+        self.assertTrue(matches_profile_aspect(pack_profile, 16 / 9))
+        self.assertTrue(matches_profile_aspect(pack_profile, 4 / 3))
+
+    def test_official_aspect_persists_game_aspect_without_polluting_learned_aspect(self):
+        from ui_calibration import worker
+        from ui_calibration.page_calibrate import page_result, tag_auto_profile
+        from ui_calibration.resolver import official_lobby_boxes
+
+        qhd = (2560, 1440)
+        frame = np.zeros((*qhd[::-1], 3), np.uint8)
+        manager = LiveCalibrationManager(store=self.store, resolver=self.resolver(), engine=object(), log=Mock(),
+                                         state_path=self.root / "state.json")
+        manager._automatic_aspect = True
+        manager._last_size = qhd
+
+        for ratio in (4 / 3, 16 / 10, 16 / 9, 21 / 9):
+            with self.subTest(ratio=ratio):
+                item = profile("auto-lobby-2560x1440-zh-CN", qhd, page="lobby", language="zh-CN", fitted_aspect=ratio)
+                tagged = tag_auto_profile(item, ratio)
+                self.assertEqual(tagged.game_aspect, round(ratio, 6))
+                self.assertEqual(tagged.profile_id, item.profile_id)
+                self.assertEqual(manager._use_learned_aspect(frame, tagged, 16 / 9, None), 16 / 9)
+                self.assertIsNone(manager._learned_aspect)
+
+                boxes = official_lobby_boxes(qhd, "zh-CN", ratio, (0, 0, 0, 0))
+                cal_result = page_result("lobby", "zh-CN", (qhd, (0, 0, *qhd), None), ratio, boxes,
+                                         set(boxes), ok=True)
+                with patch("ui_calibration.lobby_calibrate.auto_calibrate_lobby", return_value=cal_result):
+                    executed = worker._execute_page(
+                        {"action": "auto_calibrate", "page_type": "lobby", "language": "zh-CN", "aspect": ratio},
+                        frame,
+                        object(),
+                    )
+                self.assertEqual(executed["profile"]["game_aspect"], round(ratio, 6))
+                self.assertTrue(executed["profile"]["profile_id"].startswith("lobby-"))
+
 
 class RepeatSaveTests(unittest.TestCase):
     """缺核心字段（比如一直没认出名次）的页面每次停留都会再校准：没有新增的框就不再存一份。"""
