@@ -58,13 +58,18 @@ class StepClock:
 
 
 def speed_run(steps, works=True):
-    """直接喂画面给 FullSpeed：steps 里是 (画面, 对局中认出过自己的传奇, 这一帧之后过了几秒)。
+    """直接喂画面给 FullSpeed：steps 里是 (画面, 对局中认出过自己的传奇, 这一帧之后过了几秒[, 录入模式开启])。
     返回 (每次设置时是第几步、打开还是交还, 日志)。"""
     calls, log, clock = [], [], StepClock()
     with mock.patch.object(live_collect, "time", clock):
         speed = live_collect.FullSpeed(log.append, apply=lambda on: calls.append((step, on)) or works)
-        for step, (screen, in_match, seconds) in enumerate(steps):
-            speed.update(screen, in_match)
+        for step, item in enumerate(steps):
+            if len(item) == 4:
+                screen, in_match, seconds, active = item
+                speed.update(screen, in_match, active=active)
+            else:
+                screen, in_match, seconds = item
+                speed.update(screen, in_match)
             clock.now += seconds
         step = "结束"
         speed.stop()
@@ -80,6 +85,9 @@ def speed_checks():
     held, _ = speed_run([("summary", False, 1), (None, False, 1)])  # 停止记录时还开着
     failed, failed_log = speed_run([("summary", False, 1), (None, False, 20), (None, False, 1), ("lobby", False, 1)],
                                    works=False)
+    season_active, _ = speed_run([(None, False, 1, True), (None, False, 5, False), (None, False, 5, False),
+                                  (None, False, 1, False)])
+    season_match, _ = speed_run([(None, False, 1, True), (None, True, 0.3, True), (None, True, 0.3, True)])
     real_on, real_off = process_info.set_full_speed(True), process_info.set_full_speed(False)
     return report({
         "对局中不动；进淘汰画面就打开，总结页、经验值页一直开着，离开 10 秒后交还（只设置了两次）":
@@ -89,6 +97,10 @@ def speed_checks():
         "停止记录时还开着：交还": held == [(0, True), ("结束", False)],
         "Windows 不支持时照常运行，日志说一次":
             len(failed) == 4 and failed_log == ["这台电脑的 Windows 不能设置省电限速，照常运行"],
+        "历史赛季录入开启且非对局立即打开，退出录入超过保持期后自动交还":
+            season_active == [(0, True), (3, False)],
+        "历史赛季录入开启时进入对局立即交还":
+            season_match == [(0, True), (1, False)],
         "本机真的能设置（打开、交还都成功）": real_on and real_off,
     })
 
