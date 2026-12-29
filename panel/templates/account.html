@@ -86,8 +86,23 @@
     </section>
 
     {% if me %}
+    <style>
+      #backup-resume-banner[hidden], #backup-replace-row[hidden] { display: none; }
+      #backup-resume-banner { align-items: flex-start; gap: 10px; margin-bottom: 12px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--p3-bg) 42%, var(--border)); border-radius: 8px; background: color-mix(in srgb, var(--p3-bg) 9%, var(--card)); }
+    </style>
     <section class="card settings-card" aria-labelledby="h-backup">
       <h2 id="h-backup">云备份</h2>
+      <div class="setting setting-stack" id="backup-resume-banner" hidden>
+        <div class="setting-text">
+          <div class="setting-name">发现云端最新战绩</div>
+          <div class="setting-desc" id="backup-resume-summary"></div>
+          <div class="setting-desc acct-status" id="backup-resume-status" role="status" aria-live="polite"></div>
+        </div>
+        <div class="setting-actions inline">
+          <button type="button" class="btn btn-primary" id="backup-resume-ok">一键拉取最新战绩</button>
+          <button type="button" class="btn" id="backup-resume-dismiss">暂不拉取</button>
+        </div>
+      </div>
       <div class="setting">
         <div class="setting-text">
           <div class="setting-name">上次备份</div>
@@ -95,6 +110,14 @@
           <div class="setting-desc acct-status" id="backup-status" role="status" aria-live="polite"></div>
         </div>
         <div class="setting-actions"><button type="button" class="btn" id="backup-now">立即备份</button></div>
+      </div>
+      <div class="setting" id="backup-replace-row" hidden>
+        <div class="setting-text">
+          <div class="setting-name">叠加并更新主备份</div>
+          <div class="setting-desc" id="backup-replace-summary"></div>
+          <div class="setting-desc acct-status" id="backup-replace-status" role="status" aria-live="polite"></div>
+        </div>
+        <div class="setting-actions"><button type="button" class="btn" id="backup-replace-ok">叠加并更新主备份</button></div>
       </div>
       <div class="setting">
         <div class="setting-text">
@@ -576,6 +599,75 @@
         say(status, d.text, true);
       });
     });
+
+    {% if me %}
+    // 异步探测云端最新非空备份 空库展示一键续传引导条 有战绩展示叠加更新主备份入口
+    (function () {
+      var localTotal = {{ total|tojson }};
+      var resumeBanner = document.getElementById("backup-resume-banner");
+      var resumeSummary = document.getElementById("backup-resume-summary");
+      var resumeStatus = document.getElementById("backup-resume-status");
+      var resumeOk = document.getElementById("backup-resume-ok");
+      var resumeDismiss = document.getElementById("backup-resume-dismiss");
+      var replaceRow = document.getElementById("backup-replace-row");
+      var replaceSummary = document.getElementById("backup-replace-summary");
+      var replaceStatus = document.getElementById("backup-replace-status");
+      var replaceOk = document.getElementById("backup-replace-ok");
+      if (!resumeBanner && !replaceRow) return;
+      function fmtWhen(b) {
+        return b.at ? new Date(b.at).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : b.day;
+      }
+      function fmtLabel(b) {
+        return (b.label || "电脑") + (b.mine ? "（这台电脑）" : "");
+      }
+      fetch("{{ url_for('account.backups') }}", { headers: { "X-Evo-Fetch": "1" } }).then(function (r) {
+        if (!r.ok) return null;
+        return r.json().catch(function () { return null; });
+      }, function () { return null; }).then(function (d) {
+        if (!d || !d.ok || !Array.isArray(d.backups)) return;
+        var latest = d.backups.find(function (b) { return typeof b.matches === "number" && b.matches > 0; });
+        if (!latest) return;
+        var label = fmtLabel(latest), when = fmtWhen(latest);
+        if (localTotal === 0 && resumeBanner && resumeOk && resumeDismiss) {
+          resumeSummary.textContent = "来源：" + label + " · " + when + " · " + latest.matches + " 局" + (latest.size_text ? " · " + latest.size_text : "");
+          resumeBanner.hidden = false;
+          resumeDismiss.addEventListener("click", function () { resumeBanner.hidden = true; });
+          resumeOk.addEventListener("click", function () {
+            busy(resumeOk, true, "正在拉取…");
+            resumeDismiss.disabled = true;
+            say(resumeStatus, "正在下载并恢复最新战绩…");
+            post("{{ url_for('account.restore') }}", { device: latest.device, day: latest.day }).then(function (res) {
+              if (res.ok) { location.reload(); return; }
+              busy(resumeOk, false);
+              resumeDismiss.disabled = false;
+              say(resumeStatus, res.text, true);
+            });
+          });
+        } else if (localTotal > 0 && replaceRow && replaceOk) {
+          replaceSummary.textContent = "先合并「" + label + "」（" + when + " · " + latest.matches + " 局）到本地，再上传完整战绩并替换该旧槽位";
+          replaceRow.hidden = false;
+          replaceOk.addEventListener("click", async function () {
+            if (!await window.evoConfirm({
+              title: "叠加并更新主备份",
+              message: "将先合并「" + label + "」（" + when + "，" + latest.matches + " 局）到本地（合并前自动另存数据库），随后上传合并后的完整战绩并替换该旧备份槽位。",
+              confirmText: "确认叠加并更新"
+            })) return;
+            busy(replaceOk, true, "正在合并并上传…");
+            if (backupBtn) backupBtn.disabled = true;
+            say(replaceStatus, "正在合并云端战绩并更新主备份…");
+            post("{{ url_for('account.backup') }}", {
+              merge_first: "1", replace_device: latest.device, replace_day: latest.day
+            }).then(function (res) {
+              if (res.ok) { location.reload(); return; }
+              busy(replaceOk, false);
+              if (backupBtn) backupBtn.disabled = false;
+              say(replaceStatus, res.text, true);
+            });
+          });
+        }
+      });
+    })();
+    {% endif %}
 
     var restoreOpen = document.getElementById("restore-open"), restoreDialog = dialog("restore-dialog", restoreOpen);
     if (restoreOpen && restoreDialog) {

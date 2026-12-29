@@ -691,6 +691,103 @@ check(cleanText("一二三四五六七八九十一二三四五六七", 16).lengt
         "这台电脑已经有 7 份：传完要删掉的最旧那份不算进去，照存，最旧的删掉");
 }
 
+// ---------- 云备份：同账号授权下的安全槽位替换（先写后删、配额扣除、防跨账号越权与非法参数拒绝） ----------
+{
+  const env = newEnv();
+  const [, a] = await signIn(env, "replace-a@qq.com", DEVICE_A);
+  const [, b] = await signIn(env, "replace-b@qq.com", DEVICE_B);
+  const oldKeyA = `b/${a.account.id}/${DEVICE_B}/2026-11-20.gz`;
+  const otherKeyB = `b/${b.account.id}/${DEVICE_B}/2026-11-20.gz`;
+  await env.SYNC.put(oldKeyA, gzipBytes(4000), { customMetadata: { at: "100", matches: "10" } });
+  await env.SYNC.put(otherKeyB, gzipBytes(4000), { customMetadata: { at: "100", matches: "20" } });
+
+  // 仅传单个替换头或非法正则：直接拒绝 400 bad_request 且旧槽位不受影响
+  const [sOnlyDev, rOnlyDev] = await call(env, "PUT", "/v1/backup", {
+    token: a.token, body: gzipBytes(5000),
+    headers: { "X-Evo-Device": DEVICE_A, "X-Evo-Replace-Device": DEVICE_B },
+  });
+  check(sOnlyDev === 400 && rOnlyDev.error === "bad_request" && env.SYNC.objects.has(oldKeyA),
+        "槽位替换仅传 X-Evo-Replace-Device：400 bad_request 且旧槽位保留");
+
+  const [sOnlyDay, rOnlyDay] = await call(env, "PUT", "/v1/backup", {
+    token: a.token, body: gzipBytes(5000),
+    headers: { "X-Evo-Device": DEVICE_A, "X-Evo-Replace-Day": "2026-11-20" },
+  });
+  check(sOnlyDay === 400 && rOnlyDay.error === "bad_request" && env.SYNC.objects.has(oldKeyA),
+        "槽位替换仅传 X-Evo-Replace-Day：400 bad_request 且旧槽位保留");
+
+  const [sBadDev, rBadDev] = await call(env, "PUT", "/v1/backup", {
+    token: a.token, body: gzipBytes(5000),
+    headers: { "X-Evo-Device": DEVICE_A, "X-Evo-Replace-Device": "../bad", "X-Evo-Replace-Day": "2026-11-20" },
+  });
+  check(sBadDev === 400 && rBadDev.error === "bad_request" && env.SYNC.objects.has(oldKeyA),
+        "槽位替换设备正则非法：400 bad_request 且旧槽位保留");
+
+  const [sBadDay, rBadDay] = await call(env, "PUT", "/v1/backup", {
+    token: a.token, body: gzipBytes(5000),
+    headers: { "X-Evo-Device": DEVICE_A, "X-Evo-Replace-Device": DEVICE_B, "X-Evo-Replace-Day": "2026/11/20" },
+  });
+  check(sBadDay === 400 && rBadDay.error === "bad_request" && env.SYNC.objects.has(oldKeyA),
+        "槽位替换日期正则非法：400 bad_request 且旧槽位保留");
+
+  // 上传体非 gzip 失败：严格先写后删，旧槽位保持原样不动
+  const notGz = new Uint8Array(24).fill(7);
+  const [sBadGz, rBadGz] = await call(env, "PUT", "/v1/backup", {
+    token: a.token, body: notGz,
+    headers: {
+      "X-Evo-Device": DEVICE_A, "Content-Length": String(notGz.length),
+      "X-Evo-Replace-Device": DEVICE_B, "X-Evo-Replace-Day": "2026-11-20",
+    },
+  });
+  check(sBadGz === 400 && rBadGz.error === "bad_request" && env.SYNC.objects.has(oldKeyA),
+        "槽位替换上传非 gzip 失败：先写后删保证旧槽位完好无损");
+
+  // 正常跨设备同账号槽位替换：写入当前会话设备新槽位后删除同账号旧槽位，他号同设备同日备份毫发无损
+  const body = gzipBytes(6000);
+  const [sRep, rRep] = await call(env, "PUT", "/v1/backup", {
+    token: a.token, body,
+    headers: {
+      "X-Evo-Device": DEVICE_A, "Content-Length": String(body.length), "X-Evo-Matches": "15",
+      "X-Evo-Replace-Device": DEVICE_B, "X-Evo-Replace-Day": "2026-11-20",
+    },
+  });
+  const newKeyA = `b/${a.account.id}/${DEVICE_A}/${rRep.day}.gz`;
+  check(sRep === 200 && rRep.ok && env.SYNC.objects.has(newKeyA) && !env.SYNC.objects.has(oldKeyA)
+        && env.SYNC.objects.has(otherKeyB),
+        "同账号跨设备槽位替换：新槽位写入成功、旧槽位原子清理且不影响他号同名对象");
+
+  // 替换目标恰好等于新写入 key（同设备同日）：覆盖写入后不得把自己删掉
+  const [sSame, rSame] = await call(env, "PUT", "/v1/backup", {
+    token: a.token, body: gzipBytes(6500),
+    headers: {
+      "X-Evo-Device": DEVICE_A, "X-Evo-Replace-Device": DEVICE_A, "X-Evo-Replace-Day": rRep.day,
+    },
+  });
+  check(sSame === 200 && rSame.ok && env.SYNC.objects.get(newKeyA)?.body.length === 6500,
+        "槽位替换目标与新写入同键：覆盖保留不误删自身");
+
+  // 配额扣除与 1 GB 上限：替换旧槽位扣除旧体积后刚好放得下则成功；超出 1 GB 则 413 too_big 且旧槽位完好
+  env.SYNC.objects.clear();
+  const bigOld = `b/${a.account.id}/${DEVICE_B}/2026-11-18.gz`;
+  const otherOld = `b/${a.account.id}/${"9".repeat(32)}/2026-11-19.gz`;
+  env.SYNC.objects.set(otherOld, { body: gzipBytes(20), customMetadata: {}, fakeSize: MAX_BACKUP_TOTAL - 6000 });
+  env.SYNC.objects.set(bigOld, { body: gzipBytes(20), customMetadata: {}, fakeSize: 5000 });
+  const [sTooBig, rTooBig] = await call(env, "PUT", "/v1/backup", {
+    token: a.token, body: gzipBytes(7000),
+    headers: { "X-Evo-Device": DEVICE_A, "X-Evo-Replace-Device": DEVICE_B, "X-Evo-Replace-Day": "2026-11-18" },
+  });
+  check(sTooBig === 413 && rTooBig.error === "too_big" && env.SYNC.objects.has(bigOld),
+        "槽位替换扣除旧体积后仍超 1 GB：413 too_big 且旧槽位完好无损");
+
+  const [sFit, rFit] = await call(env, "PUT", "/v1/backup", {
+    token: a.token, body: gzipBytes(4000),
+    headers: { "X-Evo-Device": DEVICE_A, "X-Evo-Replace-Device": DEVICE_B, "X-Evo-Replace-Day": "2026-11-18" },
+  });
+  check(sFit === 200 && rFit.ok && !env.SYNC.objects.has(bigOld)
+        && env.SYNC.objects.has(`b/${a.account.id}/${DEVICE_A}/${rFit.day}.gz`),
+        "槽位替换扣除待删旧槽位体积后在 1 GB 内：写入成功并清理旧槽位");
+}
+
 // ---------- 注销时先删素材池（server/pool 的 AccountHooks.deleteAccount，经 service binding） ----------
 {
   const env = newEnv();

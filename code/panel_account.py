@@ -331,16 +331,58 @@ def _size(n):
     return f"{n / 1024 / 1024:.1f} MB" if n >= 1024 * 1024 else f"{max(1, n // 1024)} KB"
 
 
+_backup_op_lock = threading.Lock()  # 仅保护纯内存互斥标记 绝不持锁执行磁盘或网络 IO
+_backup_op_busy = False
+
+
+def _begin_backup_op():
+    global _backup_op_busy
+    with _backup_op_lock:
+        if _backup_op_busy:
+            return False
+        _backup_op_busy = True
+        return True
+
+
+def _end_backup_op():
+    global _backup_op_busy
+    with _backup_op_lock:
+        _backup_op_busy = False
+
+
 @bp.post("/account/backup")
 def backup():
+    merge_first = request.form.get("merge_first", "").strip() == "1"
+    replace_device = request.form.get("replace_device", "").strip()
+    replace_day = request.form.get("replace_day", "").strip()
+    if merge_first and (not replace_device or not replace_day):
+        return _fail(AccountError("请选择要叠加并更新的云端备份", code="bad_request"))
+    if not merge_first and bool(replace_device) != bool(replace_day):
+        return _fail(AccountError("替换备份槽位需要同时指定设备与日期", code="bad_request"))
+    if not _begin_backup_op():
+        return _fail(AccountError("正在执行云备份操作，等一下"))
     try:
-        result = cloud_backup.backup_now(force=True)
+        if merge_first:
+            result = cloud_backup.sync_and_replace(replace_device, replace_day)
+        else:
+            result = cloud_backup.backup_now(
+                force=True, replace_device=replace_device or None, replace_day=replace_day or None
+            )
     except AccountError as e:
         return _fail(e)
     except Exception as e:  # noqa: BLE001  打包、读数据库出的错：写在按钮旁边
         return _fail(AccountError(f"没备份上（{e}）"))
+    finally:
+        _end_backup_op()
     if result is None:
         return _fail(AccountError("还没登录"))
+    if merge_first:
+        _stop_duo_sessions()
+        merged_matches = result.get("merged", {}).get("matches", 0)
+        head = f"已合并 {merged_matches} 局并更新主备份" if merged_matches else "已叠加并更新主备份"
+        text = f"{head}：{result['matches']} 局，{_size(result['size'])}。合并前的数据库另存在 {result['saved']}"
+        flash(text, "ok")
+        return _ok(text, matches=result["matches"], size=result["size"], merged_matches=merged_matches)
     flash(f"已备份到云端：{result['matches']} 局，{_size(result['size'])}", "ok")
     return _ok(f"已备份：{result['matches']} 局，{_size(result['size'])}")
 
@@ -354,12 +396,9 @@ def backups():
     return _ok(backups=[{**b, "size_text": _size(b.get("size") or 0)} for b in items])
 
 
-_restoring = threading.Lock()
-
-
 @bp.post("/account/restore")
 def restore():
-    if not _restoring.acquire(blocking=False):
+    if not _begin_backup_op():
         return _fail(AccountError("正在恢复，等一下"))
     try:
         done = cloud_backup.restore(request.form.get("device", ""), request.form.get("day", ""))
@@ -368,7 +407,7 @@ def restore():
     except Exception as e:  # noqa: BLE001
         return _fail(AccountError(f"没恢复成（{e}）"))
     finally:
-        _restoring.release()
+        _end_backup_op()
     _stop_duo_sessions()
     text = f"已从云端恢复 {done['matches']} 局。这台电脑原来的数据库另存在 {done['saved']}"
     flash(text, "ok")
@@ -378,7 +417,7 @@ def restore():
 @bp.post("/account/merge")
 def merge():
     """"从云端恢复"弹窗的"合并进来"（2026-12-01 用户要的）：那一份里这台电脑没有的局加进来，已有的不动（cloud_backup.merge）。"""
-    if not _restoring.acquire(blocking=False):
+    if not _begin_backup_op():
         return _fail(AccountError("正在合并，等一下"))
     try:
         done = cloud_backup.merge(request.form.get("device", ""), request.form.get("day", ""))
@@ -387,7 +426,7 @@ def merge():
     except Exception as e:  # noqa: BLE001
         return _fail(AccountError(f"没合并成（{e}）"))
     finally:
-        _restoring.release()
+        _end_backup_op()
     _stop_duo_sessions()
     also = "".join(f"、{n} {what}" for n, what in (
         (done["lobby"], "次大厅段位"), (done["seasons"], "条赛季数据"), (done["packs"], "次开箱记录")) if n)

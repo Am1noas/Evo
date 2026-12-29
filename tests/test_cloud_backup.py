@@ -234,6 +234,106 @@ def hash_before_compress_and_change_upload_checks(folder):
     return out
 
 
+def empty_db_auto_backup_and_sync_replace_checks(folder):
+    """契约测试 3：未初始化空库自动备份跳过 0 局碎片（force=True 照常上传），sync_and_replace 先合并后上传并附带槽位替换头"""
+    out = {}
+    _reset_settings()
+    acct = {"id": "c" * 32, "email": "c@example.com", "nickname": "丙"}
+    empty_db = folder / "empty_netcafe.db"
+    storage.connect(empty_db).close()
+    account_store.sync_db_owner(empty_db, acct["id"])
+
+    uploads = []
+
+    def fake_call(method, path, data=None, headers=None, **kwargs):
+        uploads.append((method, path, data or b"", dict(headers or {})))
+        return {"ok": True, "day": "2026-12-12"}
+
+    with mock.patch.object(account, "state", return_value=acct), \
+            mock.patch.object(account, "device_id", return_value="1" * 32), \
+            mock.patch.object(account, "device_label", return_value="NetCafePC"), \
+            mock.patch.object(account, "call", side_effect=fake_call), \
+            mock.patch.object(game_detect, "game_running", return_value=False):
+        auto_empty = cloud_backup.backup_now(force=False, db_path=empty_db)
+        auto_guard_ok = (
+            auto_empty == {"ok": True, "skipped": True, "matches": 0, "size": 0}
+            and not uploads
+            and cloud_backup.last(acct["id"]) is None
+        )
+        manual_empty = cloud_backup.backup_now(force=True, db_path=empty_db)
+        manual_ok = (
+            manual_empty is not None and manual_empty.get("ok") is True and not manual_empty.get("skipped")
+            and manual_empty.get("matches") == 0
+            and len(uploads) == 1
+        )
+
+    out["未初始化空库自动备份跳过 0 局碎片，手动 force=True 照常上传"] = auto_guard_ok and manual_ok
+
+    # 场景二：临时电脑已有新局，先合并主电脑云端备份，再上传完整库并附带 X-Evo-Replace-Device / X-Evo-Replace-Day
+    _reset_settings()
+    main_device = "a" * 32
+    main_day = "2026-12-10"
+    temp_device = "2" * 32
+    main_db = folder / "main_pc.db"
+    conn = storage.connect(main_db)
+    try:
+        _add_match(conn, "2026-12-10 19:00:00", "玩家丙", damage=1600)
+        _add_match(conn, "2026-12-10 20:00:00", "玩家丙", damage=2100)
+    finally:
+        conn.close()
+    main_archive, _ = cloud_backup.make_archive(main_db)
+
+    temp_db = folder / "temp_pc.db"
+    conn = storage.connect(temp_db)
+    try:
+        _add_match(conn, "2026-12-12 21:00:00", "玩家丙", damage=2800)
+    finally:
+        conn.close()
+    account_store.sync_db_owner(temp_db, acct["id"])
+
+    calls = []
+
+    def fake_sync_call(method, path, data=None, headers=None, raw=False, **kwargs):
+        calls.append((method, path, data, dict(headers or {})))
+        if method == "GET" and path.startswith("/v1/backup?"):
+            return main_archive
+        if method == "PUT" and path == "/v1/backup":
+            return {"ok": True, "day": "2026-12-12", "replaced": True}
+        raise AssertionError(f"unexpected call: {method} {path}")
+
+    sync_fn = getattr(cloud_backup, "sync_and_replace", None)
+    sync_ok = False
+    if callable(sync_fn):
+        with mock.patch.object(account, "state", return_value=acct), \
+                mock.patch.object(account, "device_id", return_value=temp_device), \
+                mock.patch.object(account, "device_label", return_value="NetCafePC"), \
+                mock.patch.object(account, "call", side_effect=fake_sync_call), \
+                mock.patch.object(game_detect, "game_running", return_value=False):
+            done = sync_fn(main_device, main_day, db_path=temp_db)
+        put_calls = [c for c in calls if c[0] == "PUT" and c[1] == "/v1/backup"]
+        get_calls = [c for c in calls if c[0] == "GET" and c[1].startswith("/v1/backup?")]
+        conn = storage.connect(temp_db)
+        try:
+            total_after = conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
+        finally:
+            conn.close()
+        sync_ok = (
+            len(get_calls) == 1
+            and len(put_calls) == 1
+            and calls.index(get_calls[0]) < calls.index(put_calls[0])
+            and done.get("ok") is True
+            and done.get("matches") == 3
+            and total_after == 3
+            and done.get("saved") is not None and Path(done["saved"]).exists()
+            and put_calls[0][3].get("X-Evo-Device") == temp_device
+            and put_calls[0][3].get("X-Evo-Replace-Device") == main_device
+            and put_calls[0][3].get("X-Evo-Replace-Day") == main_day
+            and put_calls[0][3].get("X-Evo-Matches") == "3"
+        )
+    out["sync_and_replace：先合并云端旧备份并生成 .bak-merge 保护副本，再上传完整库并附带槽位替换头"] = sync_ok
+    return out
+
+
 def main():
     print("云备份空闲指纹短路与先哈希后压缩契约测试")
     with tempfile.TemporaryDirectory(prefix="evo-test-cloud-backup-") as tmp:
@@ -241,6 +341,7 @@ def main():
         checks = {
             **idle_fingerprint_short_circuit_checks(folder),
             **hash_before_compress_and_change_upload_checks(folder),
+            **empty_db_auto_backup_and_sync_replace_checks(folder),
         }
     _reset_settings()
     return report(checks)

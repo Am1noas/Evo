@@ -210,12 +210,16 @@ def clear_last(account_id=None):
                 _idle_stamps.pop(key, None)
 
 
-def backup_now(force=False, db_path=None):
+def backup_now(force=False, db_path=None, replace_device=None, replace_day=None):
     """传一份备份。没登录返回 None；数据库和上次传的一样（force=False 时）返回 {"ok": True, "skipped": True}；
-    传了返回 {"ok": True, "matches", "size"}。出错抛 AccountError。"""
+    传了返回 {"ok": True, "matches", "size"}。可选传入 replace_device 与 replace_day 在写入成功后替换旧槽位。出错抛 AccountError。"""
     me = account.state()
     if me is None:
         return None
+    rep_device = replace_device.strip() if isinstance(replace_device, str) else ""
+    rep_day = replace_day.strip() if isinstance(replace_day, str) else ""
+    if bool(rep_device) != bool(rep_day):
+        raise AccountError("替换备份槽位需要同时指定设备与日期", code="bad_request")
     acct_id = me["id"]
     dev_id = account.device_id()
     db_path = _resolve_db(db_path, acct_id)
@@ -233,16 +237,24 @@ def backup_now(force=False, db_path=None):
                 return {"ok": True, "skipped": True, "matches": before.get("matches", 0), "size": before.get("size", 0)}
     raw, extras, info = _prepare_snapshot(db_path)
     extras_digest = hashlib.sha256(extras).hexdigest()
+    # 未初始化空库跳过自动上传 防新机未拉取前产生零局碎片
+    if not force and not before and info["matches"] == 0:
+        return {"ok": True, "skipped": True, "matches": 0, "size": 0}
     if not force and before_hash == info["hash"]:
         _record_idle_stamp(cache_key, db_path, acct_id, before_hash, pre_db_stamp, extras_digest)
         return {"ok": True, "skipped": True, "matches": info["matches"], "size": before.get("size", 0)}
     data = _compress_snapshot(raw, extras)
     if len(data) > MAX_ARCHIVE:
         raise AccountError(account.ERRORS["too_big"], code="too_big")
-    reply = account.call("PUT", "/v1/backup", data=data, timeout=UPLOAD_TIMEOUT, account_id=acct_id, headers={
+    headers = {
         "Content-Type": "application/gzip", "X-Evo-Device": dev_id,  # 登录时存进 account_login.bin 的那一个
         "X-Evo-Label": urllib.parse.quote(account.device_label()), "X-Evo-Matches": str(info["matches"]),
-        "X-Evo-Last": str(info["last"])[:32], "X-Evo-Version": storage.APP_VERSION, "X-Evo-Schema": str(info["schema"])})
+        "X-Evo-Last": str(info["last"])[:32], "X-Evo-Version": storage.APP_VERSION, "X-Evo-Schema": str(info["schema"]),
+    }
+    if rep_device and rep_day:
+        headers["X-Evo-Replace-Device"] = rep_device
+        headers["X-Evo-Replace-Day"] = rep_day
+    reply = account.call("PUT", "/v1/backup", data=data, timeout=UPLOAD_TIMEOUT, account_id=acct_id, headers=headers)
     _save_last(acct_id, {"hash": info["hash"], "at": datetime.now().isoformat(timespec="seconds"),
                          "matches": info["matches"], "size": len(data), "day": reply.get("day")})
     _record_idle_stamp(cache_key, db_path, acct_id, info["hash"], pre_db_stamp, extras_digest)
@@ -686,6 +698,22 @@ def merge(device, day, db_path=None):
     _merge_display_names(extras, mapping, db_path)
     clear_last(me["id"] if me else None)
     return {**counts, "saved": saved}
+
+
+def sync_and_replace(device, day, db_path=None):
+    """单点编排先合并指定云端备份再上传完整库并请求服务端替换该旧槽位"""
+    target_device = device.strip() if isinstance(device, str) else ""
+    target_day = day.strip() if isinstance(day, str) else ""
+    if not target_device or not target_day:
+        raise AccountError("请选择要叠加并更新的云端备份", code="bad_request")
+    if game_detect.game_running():
+        raise AccountError("Apex 开着的时候不能合并并更新备份，关掉游戏再试")
+    merged = merge(target_device, target_day, db_path=db_path)
+    uploaded = backup_now(force=True, db_path=db_path, replace_device=target_device, replace_day=target_day)
+    if uploaded is None:
+        raise AccountError("还没登录", code="signed_out")
+    return {**uploaded, "merged": merged, "saved": merged["saved"],
+            "replaced": {"device": target_device, "day": target_day}}
 
 
 if __name__ == "__main__":
