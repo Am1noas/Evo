@@ -293,6 +293,43 @@ def list_backups():
     return account.call("GET", "/v1/backups")["backups"]
 
 
+def delete_backup(device, day, confirm_last=False):
+    """删除云端指定一份备份 删除当前设备最新记录时自动失效本地空闲指纹缓存"""
+    me = account.state()
+    if me is None:
+        raise AccountError("还没登录", code="signed_out")
+    acct_id = me["id"]
+    params = {"device": device, "day": day}
+    if confirm_last:
+        params["confirm_last"] = "1"
+    reply = account.call("DELETE", "/v1/backup?" + urllib.parse.urlencode(params), account_id=acct_id)
+    before = last(acct_id)
+    if device == account.device_id() and (not isinstance(before, dict) or before.get("day") in (None, "", day)):
+        clear_last(acct_id)
+    return reply
+
+
+def cleanup_backups():
+    """一键清理云端冗余备份 仅保留最新一份有效备份并在本机记录被清时失效缓存"""
+    me = account.state()
+    if me is None:
+        raise AccountError("还没登录", code="signed_out")
+    acct_id = me["id"]
+    reply = account.call("POST", "/v1/backups/cleanup", account_id=acct_id)
+    kept = reply.get("kept_backup")
+    before = last(acct_id)
+    kept_matches_local = (
+        isinstance(kept, dict)
+        and kept.get("device") == account.device_id()
+        and isinstance(before, dict)
+        and bool(before.get("day"))
+        and kept.get("day") == before.get("day")
+    )
+    if kept is None or (reply.get("deleted") and not kept_matches_local):
+        clear_last(acct_id)
+    return reply
+
+
 def _unpack(data, folder):
     """解开下载的 tar.gz：只认 evo.db 和 extras.json 两个普通文件。返回 (数据库文件, extras 字典)。"""
     db_file, extras = None, {}

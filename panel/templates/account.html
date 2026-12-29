@@ -410,6 +410,7 @@
     <ul class="restore-list" id="restore-list" role="radiogroup" aria-labelledby="h-restore"></ul>
     <div class="setting-desc acct-status" id="restore-status" role="status" aria-live="polite">正在问云端…</div>
     <div class="dialog-actions">
+      <button type="button" class="btn" id="cleanup-backups" disabled>一键清理冗余备份</button>
       <button type="button" class="btn" data-close>取消</button>
       <button type="button" class="btn" id="restore-retry" hidden>重试</button>
       <button type="button" class="btn" id="restore-ok" data-way="replace" disabled>整份换成这份</button>
@@ -580,24 +581,33 @@
     var restoreOpen = document.getElementById("restore-open"), restoreDialog = dialog("restore-dialog", restoreOpen);
     if (restoreOpen && restoreDialog) {
       var list = document.getElementById("restore-list"), restoreOk = document.getElementById("restore-ok");
-      var mergeOk = document.getElementById("merge-ok"), restoreStatus = document.getElementById("restore-status");
+      var mergeOk = document.getElementById("merge-ok"), cleanupBtn = document.getElementById("cleanup-backups");
+      var restoreStatus = document.getElementById("restore-status");
       var restoreRetry = document.getElementById("restore-retry"), restoreClose = restoreDialog.querySelector("[data-close]");
-      var loadSeq = 0, restoring = false;
+      var loadSeq = 0, restoring = false, currentBackups = [];
       function ready(on) { restoreOk.disabled = !on; mergeOk.disabled = !on; }
+      function syncCleanupBtn() { cleanupBtn.disabled = restoring || currentBackups.length <= 1; }
       function setRestoreBusy(on) {
         restoring = on;
         if (on) restoreDialog.dataset.busy = "1";
         else delete restoreDialog.dataset.busy;
         if (restoreClose) restoreClose.disabled = on;
         restoreRetry.disabled = on;
-        list.querySelectorAll('input[type="radio"]').forEach(function (input) { input.disabled = on; });
+        syncCleanupBtn();
+        list.querySelectorAll('input[type="radio"], button[data-del-backup]').forEach(function (el) { el.disabled = on; });
       }
-      function loadBackups() {
+      function formatSize(bytes) {
+        if (!bytes || bytes <= 0) return "0 KB";
+        return bytes >= 1024 * 1024 ? (bytes / 1024 / 1024).toFixed(1) + " MB" : Math.max(1, Math.floor(bytes / 1024)) + " KB";
+      }
+      function loadBackups(notice) {
         var seq = ++loadSeq;
         list.textContent = "";
+        currentBackups = [];
         ready(false);
+        syncCleanupBtn();
         restoreRetry.hidden = true;
-        say(restoreStatus, "正在问云端…");
+        say(restoreStatus, notice ? notice + " · 正在刷新列表…" : "正在问云端…");
         fetch("{{ url_for('account.backups') }}", { headers: { "X-Evo-Fetch": "1" } }).then(function (r) {
           if (!r.ok) {
             return r.json().then(function (d) {
@@ -616,32 +626,77 @@
               return;
             }
             var backups = Array.isArray(d.backups) ? d.backups : [];
-            if (!backups.length) { say(restoreStatus, "云端还没有备份：在有战绩的电脑上登录、点\"立即备份\""); return; }
+            currentBackups = backups;
+            syncCleanupBtn();
+            if (!backups.length) {
+              say(restoreStatus, notice ? notice + " · 云端现在没有备份" : "云端还没有备份：在有战绩的电脑上登录、点\"立即备份\"");
+              return;
+            }
+            var totalBytes = typeof d.total_size === "number" ? d.total_size : backups.reduce(function (s, b) { return s + (b.size || 0); }, 0);
+            var totalText = d.total_size_text || formatSize(totalBytes);
+            var summary = "云端共 " + backups.length + " 份备份，已用 " + totalText;
             list.textContent = "";
-            say(restoreStatus, "选一份，再选合并进来还是整份换成它");
+            say(restoreStatus, notice ? notice + " · " + summary : summary + " · 选一份，再选合并进来还是整份换成它");
             backups.forEach(function (b, i) {
-              var li = document.createElement("li"), label = document.createElement("label");
-              label.className = "restore-item";
+              var li = document.createElement("li");
+              li.className = "restore-item";
+              var optId = "restore-opt-" + seq + "-" + i;
               var input = document.createElement("input");
               input.type = "radio";
               input.name = "restore";
+              input.id = optId;
               input.value = b.device + "|" + b.day;
               input.addEventListener("change", function () { if (!restoring) ready(true); });
-              var main = document.createElement("span");
+              var main = document.createElement("label");
               main.className = "restore-main";
+              main.htmlFor = optId;
               var title = document.createElement("span");
               title.className = "restore-label";
-              title.textContent = (b.label || "电脑") + (b.mine ? "（这台电脑）" : "");
+              var deviceName = (b.label || "电脑") + (b.mine ? "（这台电脑）" : "");
+              title.textContent = deviceName;
               var desc = document.createElement("span");
               desc.className = "setting-desc";
               desc.style.display = "block";
               var when = b.at ? new Date(b.at).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : b.day;
-              desc.textContent = when + " · " + (b.matches == null ? "?" : b.matches) + " 局 · " + b.size_text + (b.version ? " · Evo " + b.version : "");
+              var matchesText = (b.matches == null ? "?" : b.matches) + " 局";
+              desc.textContent = when + " · " + matchesText + " · " + b.size_text + (b.version ? " · Evo " + b.version : "");
               main.appendChild(title);
               main.appendChild(desc);
-              label.appendChild(input);
-              label.appendChild(main);
-              li.appendChild(label);
+              var delBtn = document.createElement("button");
+              delBtn.type = "button";
+              delBtn.className = "btn-text";
+              delBtn.dataset.delBackup = "1";
+              delBtn.textContent = "删除";
+              delBtn.addEventListener("click", async function (e) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (restoring) return;
+                if (currentBackups.length <= 1) {
+                  say(restoreStatus, "这是云端最后一份有效备份，已开启防误删保护；如需删除，请先执行一次「立即备份」", true);
+                  return;
+                }
+                if (!await window.evoConfirm({
+                  title: "删除云端备份",
+                  message: "确定永久删除「" + deviceName + "」在 " + b.day + " 的备份（" + matchesText + "，" + b.size_text + "）吗？删除后无法恢复。",
+                  confirmText: "确认删除",
+                  danger: true
+                })) return;
+                if (restoring || !restoreDialog.open) return;
+                setRestoreBusy(true);
+                ready(false);
+                busy(delBtn, true, "删除中…");
+                say(restoreStatus, "正在删除云端备份…");
+                post("{{ url_for('account.delete_backup') }}", { device: b.device, day: b.day }).then(function (res) {
+                  setRestoreBusy(false);
+                  if (res.ok) { loadBackups(res.text); return; }
+                  busy(delBtn, false);
+                  ready(!!list.querySelector("input:checked"));
+                  say(restoreStatus, res.text, true);
+                });
+              });
+              li.appendChild(input);
+              li.appendChild(main);
+              li.appendChild(delBtn);
               list.appendChild(li);
               if (i === 0) { input.checked = true; ready(true); }
             });
@@ -656,6 +711,29 @@
       restoreRetry.addEventListener("click", function () {
         if (restoring) return;
         loadBackups();
+      });
+      cleanupBtn.addEventListener("click", async function () {
+        if (restoring || currentBackups.length <= 1) return;
+        var dropCount = currentBackups.length - 1;
+        if (!await window.evoConfirm({
+          title: "一键清理冗余备份",
+          message: "将自动保留最新 1 份有效备份，并永久删除其余 " + dropCount + " 份冗余备份以释放云端空间。删除后无法恢复，确定继续吗？",
+          confirmText: "确认清理",
+          danger: true
+        })) return;
+        if (restoring || !restoreDialog.open) return;
+        setRestoreBusy(true);
+        ready(false);
+        busy(cleanupBtn, true, "正在清理…");
+        say(restoreStatus, "正在清理冗余云端备份…");
+        post("{{ url_for('account.cleanup_backups') }}", {}).then(function (res) {
+          setRestoreBusy(false);
+          busy(cleanupBtn, false);
+          if (res.ok) { loadBackups(res.text); return; }
+          ready(!!list.querySelector("input:checked"));
+          syncCleanupBtn();
+          say(restoreStatus, res.text, true);
+        });
       });
       // 合并进来（cloud_backup.merge）/ 整份换成这份（cloud_backup.restore）：换掉本机已有的战绩之前再确认一次
       [mergeOk, restoreOk].forEach(function (btn) {

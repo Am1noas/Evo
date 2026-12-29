@@ -27,6 +27,8 @@
 //   X-Evo-Device 要是这把登录钥匙登录时的那台电脑（对不上回 401 device_mismatch，客户端不会因此退出登录）；一个账户所有电脑的备份加起来最多 MAX_BACKUP_TOTAL
 // - GET  /v1/backups：这个账户所有电脑的备份，新的在前 {ok, backups: [{device, label, day, at, size, matches, last, version, schema}]}
 // - GET  /v1/backup?device=…&day=…：下载一份备份（原样的 gzip）
+// - DELETE /v1/backup?device=…&day=…[&confirm_last=1]：删除指定一份备份（默认拦截最后一份有效备份，回 409 last_backup）
+// - POST /v1/backups/cleanup：一键清理冗余备份，保留账户下最新一份有效备份
 // 组队邮件（2026-12-05，docs/组队大厅.md）：组队服务器（server/squad）经 service binding 调 entry.js 的 SquadHooks.mail(账户编号, 种类, 内容)，
 // 这里查出邮箱、用固定的几句话发（squadMail；只走 Cloudflare，腾讯云只能用审核过的验证码模板）。组队服务器不存邮箱。
 // 发验证码：先用 Cloudflare Email Service（env.EMAIL）；它回"今天的额度用完了"时换腾讯云邮件推送再发一次（第二条通道，
@@ -662,22 +664,34 @@ async function putBackup(env, request, me) {
   return reply({ ok: true, day, at: Number(meta.at), size });
 }
 
-async function listBackups(env, me) {
+const BACKUP_KEY = /^b\/[0-9a-f]{32}\/([0-9a-f]{32})\/(\d{4}-\d{2}-\d{2})\.gz$/;
+
+async function listValidBackups(env, me) {
   const objects = await listAll(env.SYNC, backupPrefix(me.account.id));
-  const backups = [];
+  const entries = [];
   for (const o of objects) {
-    const m = /^b\/[0-9a-f]{32}\/([0-9a-f]{32})\/(\d{4}-\d{2}-\d{2})\.gz$/.exec(o.key);
+    const m = BACKUP_KEY.exec(o.key);
     if (!m) continue;
     const c = o.customMetadata || {};
-    backups.push({
-      device: m[1], day: m[2], size: o.size, at: Number(c.at) || null, label: c.label || "",
-      matches: c.matches === "" || c.matches == null ? null : Number(c.matches), last: c.last || "",
-      version: c.version || "", schema: c.schema === "" || c.schema == null ? null : Number(c.schema),
-      mine: m[1] === me.session.device,
+    entries.push({
+      key: o.key,
+      backup: {
+        device: m[1], day: m[2], size: o.size, at: Number(c.at) || null, label: c.label || "",
+        matches: c.matches === "" || c.matches == null ? null : Number(c.matches), last: c.last || "",
+        version: c.version || "", schema: c.schema === "" || c.schema == null ? null : Number(c.schema),
+        mine: m[1] === me.session.device,
+      },
     });
   }
-  backups.sort((a, b) => (b.at || 0) - (a.at || 0));
-  return reply({ ok: true, backups });
+  entries.sort((a, b) => (b.backup.at || 0) - (a.backup.at || 0)
+    || b.backup.day.localeCompare(a.backup.day)
+    || b.key.localeCompare(a.key));
+  return entries;
+}
+
+async function listBackups(env, me) {
+  const entries = await listValidBackups(env, me);
+  return reply({ ok: true, backups: entries.map((e) => e.backup) });
 }
 
 async function getBackup(env, url, me) {
@@ -689,6 +703,34 @@ async function getBackup(env, url, me) {
   return new Response(object.body, {
     headers: { "Content-Type": "application/gzip", "Cache-Control": "no-store", "Content-Length": String(object.size) },
   });
+}
+
+async function deleteBackup(env, url, me) {
+  const device = url.searchParams.get("device") || "";
+  const day = url.searchParams.get("day") || "";
+  if (!DEVICE.test(device) || !DAY.test(day)) return fail("bad_request");
+  const key = backupPrefix(me.account.id, device) + day + ".gz";
+  const entries = await listValidBackups(env, me);
+  const target = entries.find((e) => e.key === key);
+  if (!target) return fail("not_found", 404);
+  const confirmLast = url.searchParams.get("confirm_last") === "1";
+  if (entries.length <= 1 && !confirmLast) return fail("last_backup", 409);
+  await env.SYNC.delete(key);
+  return reply({ ok: true, device, day, freed_bytes: target.backup.size });
+}
+
+async function cleanupBackups(env, me) {
+  const entries = await listValidBackups(env, me);
+  if (!entries.length) return reply({ ok: true, deleted: 0, kept: 0, freed_bytes: 0, kept_backup: null });
+  const kept = entries[0];
+  if (entries.length <= 1) {
+    return reply({ ok: true, deleted: 0, kept: entries.length, freed_bytes: 0, kept_backup: kept.backup });
+  }
+  const stale = entries.slice(1);
+  const keys = stale.map((e) => e.key);
+  const freedBytes = stale.reduce((sum, e) => sum + e.backup.size, 0);
+  for (let i = 0; i < keys.length; i += 1000) await env.SYNC.delete(keys.slice(i, i + 1000));
+  return reply({ ok: true, deleted: stale.length, kept: 1, freed_bytes: freedBytes, kept_backup: kept.backup });
 }
 
 // ---------- 账户 ----------
@@ -801,6 +843,8 @@ export default {
       "PUT /v1/backup": (me) => putBackup(env, request, me),
       "GET /v1/backups": (me) => listBackups(env, me),
       "GET /v1/backup": (me) => getBackup(env, url, me),
+      "DELETE /v1/backup": (me) => deleteBackup(env, url, me),
+      "POST /v1/backups/cleanup": (me) => cleanupBackups(env, me),
       "GET /v1/matches": (me) => matchSync(env, request, url, me),
       "PUT /v1/matches": (me) => matchSync(env, request, url, me),
     };
