@@ -788,6 +788,86 @@ check(cleanText("一二三四五六七八九十一二三四五六七", 16).lengt
         "槽位替换扣除待删旧槽位体积后在 1 GB 内：写入成功并清理旧槽位");
 }
 
+// ---------- 云备份：单份删除与一键清理冗余备份 ----------
+{
+  const env = newEnv();
+  const [, a] = await signIn(env, "del@qq.com", DEVICE_A);
+  env.DB.db.prepare("DELETE FROM code_sends").run();
+  const [, mobileA] = await signIn(env, "del@qq.com", DEVICE_B, { scope: "android" });
+  const [, b] = await signIn(env, "other-del@qq.com", DEVICE_B);
+  const headersA = { "X-Evo-Device": DEVICE_A };
+  const putFake = (acctId, device, day, size, at) => env.SYNC.objects.set(
+    `b/${acctId}/${device}/${day}.gz`,
+    { body: gzipBytes(20), customMetadata: { at: String(at), label: device === DEVICE_A ? "主力机" : "旧电脑" }, fakeSize: size },
+  );
+
+  // 旧设备备份占满配额触发 413，单份删除释放配额后新上传恢复成功
+  putFake(a.account.id, DEVICE_B, "2026-11-01", MAX_BACKUP_TOTAL - 3000, 1000);
+  putFake(a.account.id, DEVICE_A, "2026-11-02", 1000, 2000);
+  const [sFull, rFull] = await call(env, "PUT", "/v1/backup", { token: a.token, body: gzipBytes(5000), headers: headersA });
+  check(sFull === 413 && rFull.error === "too_big", "单份删除前：旧设备占满配额触发 413 too_big");
+
+  // 跨账号越权删除拦截（404 且原备份完好）
+  const [sCross, rCross] = await call(env, "DELETE", `/v1/backup?device=${DEVICE_B}&day=2026-11-01`, { token: b.token });
+  check(sCross === 404 && rCross.error === "not_found"
+        && env.SYNC.objects.has(`b/${a.account.id}/${DEVICE_B}/2026-11-01.gz`),
+        "跨账号越权删除返回 404 not_found 且原账户备份完好");
+
+  // android 作用域拦截（403 forbidden）
+  const [sMobDel, rMobDel] = await call(env, "DELETE", `/v1/backup?device=${DEVICE_B}&day=2026-11-01`, { token: mobileA.token });
+  const [sMobClean, rMobClean] = await call(env, "POST", "/v1/backups/cleanup", { token: mobileA.token });
+  check(sMobDel === 403 && rMobDel.error === "forbidden" && sMobClean === 403 && rMobClean.error === "forbidden",
+        "android 作用域调用删除与清理返回 403 forbidden");
+
+  // 非法 device / day 路径穿越拦截（400 bad_request）
+  const [sBadDay, rBadDay] = await call(env, "DELETE", `/v1/backup?device=${DEVICE_B}&day=../x`, { token: a.token });
+  const [sBadDev, rBadDev] = await call(env, "DELETE", "/v1/backup?device=../bad&day=2026-11-01", { token: a.token });
+  check(sBadDay === 400 && rBadDay.error === "bad_request" && sBadDev === 400 && rBadDev.error === "bad_request",
+        "非法 device 或 day 路径穿越返回 400 bad_request");
+
+  // 正常单份删除并释放配额，随后原触发 413 的新上传恢复成功
+  const [sDel, rDel] = await call(env, "DELETE", `/v1/backup?device=${DEVICE_B}&day=2026-11-01`, { token: a.token });
+  check(sDel === 200 && rDel.ok && rDel.device === DEVICE_B && rDel.day === "2026-11-01"
+        && rDel.freed_bytes === MAX_BACKUP_TOTAL - 3000
+        && !env.SYNC.objects.has(`b/${a.account.id}/${DEVICE_B}/2026-11-01.gz`),
+        "正常单份删除返回释放字节数并移除目标对象");
+
+  // 仅剩最后一份有效备份时默认删除返回 409 last_backup
+  const [sLast, rLast] = await call(env, "DELETE", `/v1/backup?device=${DEVICE_A}&day=2026-11-02`, { token: a.token });
+  check(sLast === 409 && rLast.error === "last_backup"
+        && env.SYNC.objects.has(`b/${a.account.id}/${DEVICE_A}/2026-11-02.gz`),
+        "最后一份有效备份默认删除返回 409 last_backup 并保留对象");
+
+  // 仅剩 1 份时批量清理删除 0 份
+  const [sCleanOne, rCleanOne] = await call(env, "POST", "/v1/backups/cleanup", { token: a.token });
+  check(sCleanOne === 200 && rCleanOne.ok && rCleanOne.deleted === 0 && rCleanOne.kept === 1 && rCleanOne.freed_bytes === 0
+        && rCleanOne.kept_backup?.device === DEVICE_A && rCleanOne.kept_backup?.day === "2026-11-02",
+        "仅剩 1 份有效备份时批量清理删除 0 份并保留该份");
+
+  // 删除释放配额后，原触发 413 的新上传恢复成功
+  const [sPutOk, rPutOk] = await call(env, "PUT", "/v1/backup", { token: a.token, body: gzipBytes(5000), headers: headersA });
+  check(sPutOk === 200 && rPutOk.ok, "单份删除释放配额后新上传恢复成功");
+
+  // 多设备多份备份下，批量清理精准保留最新一份有效备份并删除其余冗余
+  const DEVICE_C = "c".repeat(32);
+  putFake(a.account.id, DEVICE_B, "2026-11-03", 4000, 3000);
+  putFake(a.account.id, DEVICE_C, "2026-11-04", 6000, 9999999999999);  // 最新一份
+  const [sCleanMulti, rCleanMulti] = await call(env, "POST", "/v1/backups/cleanup", { token: a.token });
+  check(sCleanMulti === 200 && rCleanMulti.ok && rCleanMulti.deleted === 3 && rCleanMulti.kept === 1
+        && rCleanMulti.freed_bytes === 1000 + 5000 + 4000
+        && rCleanMulti.kept_backup?.device === DEVICE_C && rCleanMulti.kept_backup?.day === "2026-11-04"
+        && env.SYNC.objects.size === 1
+        && env.SYNC.objects.has(`b/${a.account.id}/${DEVICE_C}/2026-11-04.gz`),
+        "多设备多份备份批量清理精准保留最新一份并汇总释放字节");
+
+  // 显式 confirm_last=1 允许删除最后一份有效备份
+  const [sForceLast, rForceLast] = await call(
+    env, "DELETE", `/v1/backup?device=${DEVICE_C}&day=2026-11-04&confirm_last=1`, { token: a.token },
+  );
+  check(sForceLast === 200 && rForceLast.ok && rForceLast.freed_bytes === 6000 && env.SYNC.objects.size === 0,
+        "显式传 confirm_last=1 允许删除最后一份有效备份");
+}
+
 // ---------- 注销时先删素材池（server/pool 的 AccountHooks.deleteAccount，经 service binding） ----------
 {
   const env = newEnv();
