@@ -690,9 +690,9 @@ class FullSpeed:
         self.until = None  # 离开这些画面后，到这个时刻交还
         self.announced = False
 
-    def update(self, screen, in_match):
-        """每截一帧调用一次（在读这一帧之前）。screen：这一帧是哪个画面；in_match：对局中认出过自己的传奇。"""
-        if screen in self.SCREENS:
+    def update(self, screen, in_match, active=False):
+        """每截一帧调用一次（在读这一帧之前）。screen：这一帧是哪个画面；in_match：对局中认出过自己的传奇；active：历史赛季录入开启。"""
+        if screen in self.SCREENS or (active and not in_match):
             self.until = time.monotonic() + self.HOLD_SECONDS
             if not self.on:
                 self._set(True)
@@ -1401,7 +1401,9 @@ class SeasonWatcher:
             self._panel("season", (season, kind), season_name, frame, now, lang)
         else:
             self.last.pop("season", None)
-        self._panel("career", (None, "career"), "大逃杀", frame, now, lang)
+        career_entry = (self.post.account_id, storage.name_match_key(self.owner[0]), (None, "career"))
+        if career_entry not in self.stored:  # 本轮已确认入库或 0 局跳过后直接跳过生涯栏 OCR
+            self._panel("career", (None, "career"), "大逃杀", frame, now, lang)
 
     def _own(self, page, frame, now):
         """只在同一账号、同一数据页、名字区域不变时复用核验结果。"""
@@ -2254,7 +2256,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                     fitted = apply_fitted_geometry(size)
                     game_ratio, bars = layout.game_aspect(), layout.bars()
                 on_summary, on_xp = screen == "summary", screen == "xp"
-                speed.update(screen, hud_busy)  # 读结算画面、大厅时不让 Windows 降频
+                speed.update(screen, hud_busy, active=seasons.on)  # 结算页 大厅及非对局历史赛季录入不让 Windows 降频
                 phase = round_screen(screen)
                 cues.update(phase, now)  # 提示音：小队打完了（总结页读完了由 summary、经验值页读全了由 other 告诉它）
                 if not in_match.active:

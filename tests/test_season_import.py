@@ -202,6 +202,70 @@ def owner_checks():
     return out
 
 
+def career_skip_checks():
+    """本轮生涯合计入库后切换赛季直接跳过生涯栏 OCR；换号或重置后照常读取与保存。"""
+    now = datetime(2026, 11, 1, 16, 0)
+    post = mock.Mock(player_name="MyName", account_id=1)
+    page = season_stats.SeasonPage(None)
+    frame = fake_game.BLACK.copy()
+    watcher = live_collect.SeasonWatcher(None, None, post, lambda _: None, play=lambda _: False)
+    watcher.pages["test"], watcher.memo["test"] = page, {}
+
+    current_season = [31, "all", "S31"]
+    read_panels = []
+
+    def fake_read(frame_arg, panel, memo):
+        read_panels.append((post.account_id, current_season[0], panel))
+        return {"values": {"games": 100 if panel == "career" else 20}, "approx": {}, "obscured": False}
+
+    def fake_find_page(*_):
+        watcher.memo.setdefault("test", {})
+        return "test", (current_season[0], current_season[1], current_season[2], None)
+
+    watcher._find_page = fake_find_page
+    with (mock.patch.object(storage, "known_names", return_value={"MyName", "Other"}),
+          mock.patch.object(storage, "_unique_season_acct", side_effect=lambda conn, name: {"MyName": 1, "Other": 2}[name]),
+          mock.patch.object(page, "name", side_effect=lambda _: "MyName" if post.account_id == 1 else "Other"),
+          mock.patch.object(page, "read", side_effect=fake_read),
+          mock.patch.object(storage, "save_season_pending", return_value=1) as save):
+        watcher.update(None, frame, now, False, ["test"])
+        watcher.update(None, frame, now, False, ["test"])
+        after_first = list(read_panels)
+
+        read_panels.clear()
+        current_season[:] = [30, "all", "S30"]
+        watcher.update(None, frame, now, False, ["test"])
+        watcher.update(None, frame, now, False, ["test"])
+        current_season[:] = [29, "ranked", "排位"]
+        watcher.update(None, frame, now, False, ["test"])
+        watcher.update(None, frame, now, False, ["test"])
+        switched_panels = [panel for _, _, panel in read_panels]
+
+        read_panels.clear()
+        post.account_id = 2
+        post.player_name = "Other"
+        watcher.update(None, frame, now, False, ["test"])
+        watcher.update(None, frame, now, False, ["test"])
+        switched_acct_career = [panel for _, _, panel in read_panels if panel == "career"]
+        saves_after_acct = save.call_count
+
+        watcher.stop(now)
+        read_panels.clear()
+        watcher.update(None, frame, now, False, ["test"])
+        watcher.update(None, frame, now, False, ["test"])
+        after_reset_career = [panel for _, _, panel in read_panels if panel == "career"]
+        saves_after_reset = save.call_count
+
+    return {
+        "生涯合计连续两帧入库后，后续切换不同赛季不再触发 career 栏 OCR":
+            after_first.count((1, 31, "career")) == 2
+            and switched_panels == ["season", "season", "season", "season"],
+        "切换账号或 stop() 重置后，生涯合计照常读取与保存":
+            len(switched_acct_career) == 2 and saves_after_acct == 6
+            and len(after_reset_career) == 2 and saves_after_reset == 8,
+    }
+
+
 def capture_checks():
     """不需要私有截图：假摄像头模拟丢帧，数据页识别边界返回繁体或空读数。"""
     started = datetime(2026, 11, 1, 16, 0)
@@ -298,7 +362,7 @@ def capture_checks():
             len(degrade_ranked) == 1
             and all(degrade_ranked[0][k] == full_reading[k] for k in storage.SEASON_FIELDS)
             and degrade_sounds == ["summary"]
-            and degrade_saves == 4,
+            and degrade_saves == 3,  # 完整赛季 完整生涯 残缺赛季各 1 次 已入库生涯栏不再重扫
     }
 
 
@@ -421,7 +485,7 @@ def traditional_checks():
 
 def main():
     print("录入历史赛季数据（新表、录入模式、记录程序读数据页）")
-    checks = {**table_checks(), **mode_checks(), **owner_checks(), **capture_checks()}
+    checks = {**table_checks(), **mode_checks(), **owner_checks(), **career_skip_checks(), **capture_checks()}
     shots = collect_checks()
     if shots is None:
         print(f"  ⏭ 截图部分跳过：找不到 {FOLDER}（截图只在开发者电脑上，不在仓库里）")
