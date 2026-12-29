@@ -328,7 +328,28 @@ def photo():
 # ---------- 云备份 ----------
 
 def _size(n):
+    if n <= 0:
+        return "0 KB"
     return f"{n / 1024 / 1024:.1f} MB" if n >= 1024 * 1024 else f"{max(1, n // 1024)} KB"
+
+
+_backup_op_lock = threading.Lock()  # 保护云备份互斥状态 锁内仅做纯内存读写
+_backup_op = None
+
+
+def _begin_backup_op(action):
+    global _backup_op
+    with _backup_op_lock:
+        if _backup_op is not None:
+            return _backup_op
+        _backup_op = action
+        return None
+
+
+def _end_backup_op():
+    global _backup_op
+    with _backup_op_lock:
+        _backup_op = None
 
 
 @bp.post("/account/backup")
@@ -337,12 +358,17 @@ def backup():
         return _fail(AccountError("还没登录"))
     if match_total() == 0 and request.form.get("confirm_empty") != "1":
         return _fail(AccountError("当前本机仅有 0 局战绩，请确认后再上传空库"))
+    busy_op = _begin_backup_op("备份")
+    if busy_op is not None:
+        return _fail(AccountError(f"正在{busy_op}，等一下"))
     try:
         result = cloud_backup.backup_now(force=True)
     except AccountError as e:
         return _fail(e)
     except Exception as e:  # noqa: BLE001  打包、读数据库出的错：写在按钮旁边
         return _fail(AccountError(f"没备份上（{e}）"))
+    finally:
+        _end_backup_op()
     if result is None:
         return _fail(AccountError("还没登录"))
     flash(f"已备份到云端：{result['matches']} 局，{_size(result['size'])}", "ok")
@@ -355,16 +381,19 @@ def backups():
         items = cloud_backup.list_backups()
     except AccountError as e:
         return _fail(e)
-    return _ok(backups=[{**b, "size_text": _size(b.get("size") or 0)} for b in items])
-
-
-_restoring = threading.Lock()
+    total_size = sum(int(b.get("size") or 0) for b in items)
+    return _ok(
+        backups=[{**b, "size_text": _size(b.get("size") or 0)} for b in items],
+        total_size=total_size,
+        total_size_text=_size(total_size),
+    )
 
 
 @bp.post("/account/restore")
 def restore():
-    if not _restoring.acquire(blocking=False):
-        return _fail(AccountError("正在恢复，等一下"))
+    busy_op = _begin_backup_op("恢复")
+    if busy_op is not None:
+        return _fail(AccountError(f"正在{busy_op}，等一下"))
     try:
         done = cloud_backup.restore(request.form.get("device", ""), request.form.get("day", ""))
     except AccountError as e:
@@ -372,7 +401,7 @@ def restore():
     except Exception as e:  # noqa: BLE001
         return _fail(AccountError(f"没恢复成（{e}）"))
     finally:
-        _restoring.release()
+        _end_backup_op()
     _stop_duo_sessions()
     text = f"已从云端恢复 {done['matches']} 局。这台电脑原来的数据库另存在 {done['saved']}"
     flash(text, "ok")
@@ -382,8 +411,9 @@ def restore():
 @bp.post("/account/merge")
 def merge():
     """"从云端恢复"弹窗的"合并进来"（2026-12-01 用户要的）：那一份里这台电脑没有的局加进来，已有的不动（cloud_backup.merge）。"""
-    if not _restoring.acquire(blocking=False):
-        return _fail(AccountError("正在合并，等一下"))
+    busy_op = _begin_backup_op("合并")
+    if busy_op is not None:
+        return _fail(AccountError(f"正在{busy_op}，等一下"))
     try:
         done = cloud_backup.merge(request.form.get("device", ""), request.form.get("day", ""))
     except AccountError as e:
@@ -391,7 +421,7 @@ def merge():
     except Exception as e:  # noqa: BLE001
         return _fail(AccountError(f"没合并成（{e}）"))
     finally:
-        _restoring.release()
+        _end_backup_op()
     _stop_duo_sessions()
     also = "".join(f"、{n} {what}" for n, what in (
         (done["lobby"], "次大厅段位"), (done["seasons"], "条赛季数据"), (done["packs"], "次开箱记录")) if n)
@@ -399,6 +429,45 @@ def merge():
             if done["matches"] or also else "这份备份里的记录这台电脑都有了，没有要加的")
     flash(text, "ok")
     return _ok(text)
+
+
+@bp.post("/account/backups/delete")
+def delete_backup():
+    busy_op = _begin_backup_op("删除备份")
+    if busy_op is not None:
+        return _fail(AccountError(f"正在{busy_op}，等一下"))
+    try:
+        confirm_last = request.form.get("confirm_last", "") in ("1", "true", "yes")
+        done = cloud_backup.delete_backup(request.form.get("device", ""), request.form.get("day", ""), confirm_last=confirm_last)
+    except AccountError as e:
+        return _fail(e)
+    except Exception as e:  # noqa: BLE001
+        return _fail(AccountError(f"没删掉（{e}）"))
+    finally:
+        _end_backup_op()
+    freed = int(done.get("freed_bytes") or 0)
+    return _ok(f"已删除该备份，释放 {_size(freed)}", freed_bytes=freed, freed_text=_size(freed))
+
+
+@bp.post("/account/backups/cleanup")
+def cleanup_backups():
+    busy_op = _begin_backup_op("清理冗余备份")
+    if busy_op is not None:
+        return _fail(AccountError(f"正在{busy_op}，等一下"))
+    try:
+        done = cloud_backup.cleanup_backups()
+    except AccountError as e:
+        return _fail(e)
+    except Exception as e:  # noqa: BLE001
+        return _fail(AccountError(f"没清理成（{e}）"))
+    finally:
+        _end_backup_op()
+    deleted = int(done.get("deleted") or 0)
+    kept = int(done.get("kept") or 0)
+    freed = int(done.get("freed_bytes") or 0)
+    text = (f"已清理 {deleted} 份冗余备份，保留最新 {kept} 份，释放 {_size(freed)}"
+            if deleted > 0 else "当前没有可清理的冗余备份")
+    return _ok(text, deleted=deleted, kept=kept, freed_bytes=freed, freed_text=_size(freed))
 
 
 # ---------- 游戏账号 ----------
