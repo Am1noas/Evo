@@ -234,6 +234,99 @@ def hash_before_compress_and_change_upload_checks(folder):
     return out
 
 
+def delete_and_cleanup_contract_checks(folder):
+    """契约测试 3：单份删除与一键清理调用正确接口、未登录报 signed_out、删除当前设备最新备份后自动失效本地指纹缓存"""
+    out = {}
+    _reset_settings()
+    acct = {"id": "c" * 32, "email": "c@example.com", "nickname": "丙"}
+    dev_a = "1" * 32
+    dev_b = "2" * 32
+    db_path = folder / "delete_cache.db"
+    conn = storage.connect(db_path)
+    try:
+        _add_match(conn, "2026-12-12 20:00:00", "玩家丙", damage=2000)
+    finally:
+        conn.close()
+    account_store.sync_db_owner(db_path, acct["id"])
+
+    # 未登录调用 delete_backup 与 cleanup_backups 必须统一抛出 signed_out
+    signed_out_ok = True
+    with mock.patch.object(account, "state", return_value=None):
+        for fn in (lambda: cloud_backup.delete_backup(dev_a, "2026-12-12"), cloud_backup.cleanup_backups):
+            try:
+                fn()
+                signed_out_ok = False
+            except account.AccountError as e:
+                if e.code != "signed_out":
+                    signed_out_ok = False
+
+    calls = []
+
+    def fake_call(method, path, data=None, headers=None, **kwargs):
+        calls.append((method, path, kwargs.get("account_id")))
+        if method == "PUT" and path == "/v1/backup":
+            return {"ok": True, "day": "2026-12-12"}
+        if method == "DELETE" and path.startswith("/v1/backup?"):
+            return {"ok": True, "device": dev_a, "day": "2026-12-12", "freed_bytes": 4096}
+        if method == "POST" and path == "/v1/backups/cleanup":
+            return {
+                "ok": True, "deleted": 2, "kept": 1, "freed_bytes": 8192,
+                "kept_backup": {"device": dev_b, "day": "2026-12-13"},
+            }
+        raise AssertionError(f"unexpected call: {method} {path}")
+
+    with mock.patch.object(account, "state", return_value=acct), \
+            mock.patch.object(account, "device_id", return_value=dev_a), \
+            mock.patch.object(account, "device_label", return_value="TestPC"), \
+            mock.patch.object(account, "call", side_effect=fake_call), \
+            mock.patch.object(game_detect, "game_running", return_value=False):
+        first = cloud_backup.backup_now(db_path=db_path)
+        calls.clear()
+
+        # 删除当前设备最新备份：请求参数正确，本地 last 与空闲指纹缓存自动失效，后续 backup_now 重新完整上传
+        del_res = cloud_backup.delete_backup(dev_a, "2026-12-12")
+        del_call_ok = (
+            del_res.get("ok") is True and del_res.get("freed_bytes") == 4096
+            and calls == [("DELETE", f"/v1/backup?device={dev_a}&day=2026-12-12", acct["id"])]
+            and cloud_backup.last(acct["id"]) is None
+        )
+        calls.clear()
+        with mock.patch.object(storage, "backup_db", wraps=storage.backup_db) as spy_backup_db:
+            reupload = cloud_backup.backup_now(db_path=db_path)
+            reupload_ok = (
+                first is not None and reupload is not None
+                and reupload.get("ok") is True and not reupload.get("skipped")
+                and spy_backup_db.call_count == 1
+                and len(calls) == 1 and calls[0][0] == "PUT"
+            )
+
+        # confirm_last=True 透传 confirm_last=1
+        calls.clear()
+        cloud_backup.delete_backup(dev_b, "2026-12-10", confirm_last=True)
+        confirm_ok = calls == [("DELETE", f"/v1/backup?device={dev_b}&day=2026-12-10&confirm_last=1", acct["id"])]
+        # 删除非当前设备备份不应误清当前设备的本地 last 缓存
+        other_dev_kept_cache = cloud_backup.last(acct["id"]) is not None
+
+        # 一键清理后保留项不是当前设备最近记录：自动清理本地缓存，后续 backup_now 重新上传
+        calls.clear()
+        clean_res = cloud_backup.cleanup_backups()
+        clean_ok = (
+            clean_res.get("ok") is True and clean_res.get("deleted") == 2
+            and calls == [("POST", "/v1/backups/cleanup", acct["id"])]
+            and cloud_backup.last(acct["id"]) is None
+        )
+        calls.clear()
+        after_clean = cloud_backup.backup_now(db_path=db_path)
+        after_clean_ok = after_clean is not None and after_clean.get("ok") is True and not after_clean.get("skipped")
+
+    errors_ok = "last_backup" in account.ERRORS and "forbidden" in account.ERRORS
+    out["单份删除与一键清理：接口契约、未登录校验、错误映射及本地空闲指纹缓存自动失效"] = (
+        signed_out_ok and del_call_ok and reupload_ok and confirm_ok
+        and other_dev_kept_cache and clean_ok and after_clean_ok and errors_ok
+    )
+    return out
+
+
 def main():
     print("云备份空闲指纹短路与先哈希后压缩契约测试")
     with tempfile.TemporaryDirectory(prefix="evo-test-cloud-backup-") as tmp:
@@ -241,6 +334,7 @@ def main():
         checks = {
             **idle_fingerprint_short_circuit_checks(folder),
             **hash_before_compress_and_change_upload_checks(folder),
+            **delete_and_cleanup_contract_checks(folder),
         }
     _reset_settings()
     return report(checks)
