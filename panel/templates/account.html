@@ -584,7 +584,7 @@
       var mergeOk = document.getElementById("merge-ok"), cleanupBtn = document.getElementById("cleanup-backups");
       var restoreStatus = document.getElementById("restore-status");
       var restoreRetry = document.getElementById("restore-retry"), restoreClose = restoreDialog.querySelector("[data-close]");
-      var loadSeq = 0, restoring = false, currentBackups = [];
+      var loadSeq = 0, restoring = false, currentBackups = [], pendingNotice = "";
       function ready(on) { restoreOk.disabled = !on; mergeOk.disabled = !on; }
       function syncCleanupBtn() { cleanupBtn.disabled = restoring || currentBackups.length <= 1; }
       function setRestoreBusy(on) {
@@ -600,7 +600,9 @@
         if (!bytes || bytes <= 0) return "0 KB";
         return bytes >= 1024 * 1024 ? (bytes / 1024 / 1024).toFixed(1) + " MB" : Math.max(1, Math.floor(bytes / 1024)) + " KB";
       }
-      function loadBackups(notice) {
+      function loadBackups() {
+        var notice = pendingNotice;
+        pendingNotice = "";
         var seq = ++loadSeq;
         list.textContent = "";
         currentBackups = [];
@@ -688,7 +690,7 @@
                 say(restoreStatus, "正在删除云端备份…");
                 post("{{ url_for('account.delete_backup') }}", { device: b.device, day: b.day }).then(function (res) {
                   setRestoreBusy(false);
-                  if (res.ok) { loadBackups(res.text); return; }
+                  if (res.ok) { pendingNotice = res.text; loadBackups(); return; }
                   busy(delBtn, false);
                   ready(!!list.querySelector("input:checked"));
                   say(restoreStatus, res.text, true);
@@ -702,7 +704,7 @@
             });
           });
       }
-      restoreDialog.addEventListener("close", function () { loadSeq += 1; });
+      restoreDialog.addEventListener("close", function () { loadSeq += 1; pendingNotice = ""; });
       restoreOpen.addEventListener("click", function () {
         restoreDialog.showModal();
         document.getElementById("h-restore").focus();
@@ -729,7 +731,7 @@
         post("{{ url_for('account.cleanup_backups') }}", {}).then(function (res) {
           setRestoreBusy(false);
           busy(cleanupBtn, false);
-          if (res.ok) { loadBackups(res.text); return; }
+          if (res.ok) { pendingNotice = res.text; loadBackups(); return; }
           ready(!!list.querySelector("input:checked"));
           syncCleanupBtn();
           say(restoreStatus, res.text, true);
