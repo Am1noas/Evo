@@ -389,7 +389,7 @@ class LiveCalibrationManager:
         return True
 
     def _use_learned_aspect(self, frame, profile, aspect, bars):
-        if profile.game_aspect is None or not is_official_aspect(aspect):
+        if is_official_aspect(profile.game_aspect) or not is_official_aspect(aspect):
             return aspect
         if self._automatic_aspect and self._last_size == profile.resolution:
             self._learned_aspect = profile.game_aspect

@@ -227,6 +227,7 @@ class LobbyWatcher:
 
     def _leave(self):
         self.last, self.tries, self.done, self.blank = None, 0, False, 0
+        self._last_name, self._name_reported = None, False
         self.calibrated = False  # 这次用校准过的区域读出来过
 
     def _read(self, frame, rois):
@@ -253,6 +254,14 @@ class LobbyWatcher:
         r = self._read(frame, field_rois)
         self.reads += 1
         self.tries += 1
+        name = r.get("name")
+        if not self._name_reported:
+            # 玩家名经两帧一致即独立上报 避免非排位或段位识别失败时丢弃大厅锚定名
+            if name and self._last_name and storage.name_key(name) == storage.name_key(self._last_name):
+                self._name_reported = True
+                self.post.on_player_name(name, now, "大厅")
+            else:
+                self._last_name = name if name and storage.name_key(name) else None
         # 选的不是排位（英文按左下角的模式框认大厅，匹配时也认得出）：段位那一栏不在，连续几次什么都没读到就不读了
         self.blank = self.blank + 1 if r["tier"] is None and r["progress"] is None else 0
         give_up = self.reader.cfg.get("give_up_blank_reads")
@@ -286,7 +295,8 @@ class LobbyWatcher:
 
     def _save(self, r, now):
         self._blank_streak, self._blank_env = 0, None
-        if r["name"]:
+        if r["name"] and not self._name_reported:
+            self._name_reported = True
             self.post.on_player_name(r["name"], now, "大厅")
         reading = {"read_at": f"{now:%Y-%m-%d %H:%M:%S}", "player_name": self.post.player_name or r["name"],
                    "account_id": self.post.account_id,

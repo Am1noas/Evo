@@ -110,6 +110,7 @@ MATE_SIMILAR = 0.6  # 对局中和总结页的队友名字这么像就算同一�
 # 自己的名字：一个是另一个的开头、短的至少这么多个字（不管空格），才当作被截短了（游戏只截短长名字；
 # 太短的可能真是两个账号，如 "Bob" 和 "Bobby"）
 TRUNCATED_NAME_MIN = 8
+PLAYER_NAME_AUTHORITY = {"对局中": 1, "总结页": 2, "大厅": 3}  # 玩家名来源权威等级 大厅最高 对局中最低
 
 
 def xp_score(reading, problems):
@@ -581,6 +582,8 @@ def _valid_place(value):
 
 
 class PostMatch:
+    _player_name_source = None
+
     def __init__(self, conn, log=print, name_slip=0.8, on_round_end=None, on_match_saved=None):
         self.conn, self.log, self.on_round_end = conn, log, on_round_end
         self.on_match_saved = on_match_saved
@@ -588,6 +591,7 @@ class PostMatch:
         self.info = {}  # 开局画面读到的这一局的模式、地图，对局中认出的传奇
         self.unknown_maps = set()  # 开局画面上读到、但不在已知地图名单里的文字
         self.player_name = None  # 这次记录认出的玩家名
+        self._player_name_source = None  # 当前玩家名的来源 用于高权威来源纠偏相似误读
         self.account_id = None  # 平台探测锁定的游戏账号编号 未开启或未认出为 None
         self.name_slip = name_slip  # 和之前的名字这么像，就当作识别误差（见 config/player_name.json）
         self.unnamed = []  # 这次记录里存下时还不知道玩家名的局，认出名字后补上
@@ -605,6 +609,7 @@ class PostMatch:
                 return
             self.account_id = None
             self.player_name = None
+            self._player_name_source = None
             self.unnamed = []
             self.saved = []
             return
@@ -633,6 +638,7 @@ class PostMatch:
                     raise
         else:
             self.player_name = None
+            self._player_name_source = None
             self.unnamed = []
             self.unattributed = []
             self.saved = []
@@ -737,7 +743,11 @@ class PostMatch:
         - 和之前的很像：当作识别误差，仍用之前的名字
         - 完全不一样：换了账号（用终端运行时，一次记录可能跨过重启游戏），之后的局记在新名字下"""
         old = self.player_name
+        old_rank = PLAYER_NAME_AUTHORITY.get(self._player_name_source, 0)
+        new_rank = PLAYER_NAME_AUTHORITY.get(where, 0)
         if old is not None and storage.same_name(name, old):
+            if new_rank > old_rank:
+                self._player_name_source = where
             return
         full = storage.truncated_of(name, old) if old is not None else None
         if full is not None and len(storage.name_key(old if full == name else name)) >= TRUNCATED_NAME_MIN:
@@ -745,6 +755,7 @@ class PostMatch:
                 self.log(f"[{when:%H:%M:%S}] {where}读到玩家名 {name}，是 {old} 被截短了，仍记在 {old} 下")
                 return
             self.player_name = full
+            self._player_name_source = where
             fixed = [m for m in self.saved
                      if (row := storage.get_match(self.conn, m)) is not None and row["player_name"] == old]
             for match_id in fixed:
@@ -753,9 +764,22 @@ class PostMatch:
                      + (f"（这次记录里的 {len(fixed)} 局也改过来：编号 {'、'.join(map(str, fixed))}）" if fixed else ""))
             return
         if old is not None and storage.name_similarity(name, old) >= self.name_slip:
+            if new_rank > old_rank:
+                prev_where = self._player_name_source or "此前"
+                self.player_name = name
+                self._player_name_source = where
+                fixed = [m for m in self.saved
+                         if (row := storage.get_match(self.conn, m)) is not None and row["player_name"] == old]
+                for match_id in fixed:
+                    update_unedited(self.conn, match_id, {"player_name": name})
+                self.log(f"[{when:%H:%M:%S}] {where}读到玩家名 {name}，覆盖{prev_where}的相似读数 {old}"
+                         + (f"（这次记录里的 {len(fixed)} 局也改过来：编号 {'、'.join(map(str, fixed))}）"
+                            if fixed else ""))
+                return
             self.log(f"[{when:%H:%M:%S}] {where}读到玩家名 {name}，和 {old} 很像，当作识别误差，仍记在 {old} 下")
             return
         self.player_name = name
+        self._player_name_source = where
         if old is None:
             self.log(f"[{when:%H:%M:%S}] {where}：认出玩家名 {name}")
         else:
