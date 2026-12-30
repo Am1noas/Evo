@@ -65,7 +65,8 @@ class HudCalibrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             resolver = RoiResolver(ProfileStore(folder))
             resolver.store.save(result.profile)
-            rois = resolver.resolve_hud(self.size, aspect=16 / 9).field_rois
+            self.assertFalse(resolver.resolve_hud(self.size, aspect=16 / 9).active)
+            rois = resolver.resolve_hud(self.size, aspect=self.ratio).field_rois
             hud = Hud(self.engine, field_rois=rois)
             self.assertIsNotNone(hud.own_legend(self.frame))
             self.assertEqual(hud.read_top(hud.top_snip(self.frame))[0]["squads_left"], 13)
@@ -107,7 +108,7 @@ class HudCalibrationTests(unittest.TestCase):
                   patch("ui_calibration.hud_calibrate.auto_calibrate_hud",
                         side_effect=AssertionError("对局中拟合 HUD"))):
                 def buffer(frame, tick, **opts):
-                    return manager.buffer_hud_frame(frame, hud=hud, now_ts=tick, aspect=16 / 9, **opts)
+                    return manager.buffer_hud_frame(frame, hud=hud, now_ts=tick, aspect=self.ratio, **opts)
 
                 self.assertFalse(buffer(self.frame, 0, in_match=False))
                 self.assertFalse(buffer(self.spectate, 0, in_match=True))
@@ -141,7 +142,7 @@ class HudCalibrationTests(unittest.TestCase):
             def replay(frame, *, field_rois):
                 np.testing.assert_array_equal(frame, manager._hud_last_frame.restore())
                 self.assertTrue(store.list_profiles("hud")[0].verified)
-                self.assertEqual(field_rois, manager.resolver.resolve_hud(self.size, aspect=16 / 9).field_rois)
+                self.assertEqual(field_rois, manager.resolver.resolve_hud(self.size, aspect=self.ratio).field_rois)
                 self.assertIsNotNone(hud.own_legend(frame, field_rois=field_rois))
                 self.assertEqual(hud.read_top(hud.top_snip(frame, field_rois))[0]["squads_left"], 8)
 
