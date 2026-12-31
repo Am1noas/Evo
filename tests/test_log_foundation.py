@@ -19,6 +19,7 @@ ensure_path(CODE, TOOLS)
 import fake_game  # noqa: F401 先切到临时数据目录避免碰正式配置
 
 import evo_app
+import evo_log
 import fetch_logs
 import live_collect
 import pack_watcher
@@ -40,14 +41,14 @@ class LogFoundationTest(unittest.TestCase):
         logger.setLevel(logging.INFO)
         logger.propagate = False
         stream_handler = logging.StreamHandler(buf)
-        stream_handler.setFormatter(evo_app._EvoFormatter())
+        stream_handler.setFormatter(evo_log.EvoFormatter())
         spy_handler = logging.Handler()
         spy_handler.emit = lambda r: seen_raw_levelnames.append(r.levelname)
         logger.addHandler(stream_handler)
         logger.addHandler(spy_handler)
         created = datetime(2026, 12, 23, 11, 35, 35, 123000).timestamp()
         try:
-            emit = evo_app._make_log(logger)
+            emit = evo_log.make_log(logger)
             with mock.patch("time.monotonic", return_value=25680.199), \
                  mock.patch("time.time", return_value=created):
                 emit("启动完成")
@@ -79,7 +80,7 @@ class LogFoundationTest(unittest.TestCase):
         ))
         logger.addHandler(catcher)
         try:
-            emit = evo_app._make_log(logger)
+            emit = evo_log.make_log(logger)
             q = Queue()
             with mock.patch("live_collect.collect", side_effect=lambda **_: logging.getLogger("evo").warning("子进程告警")):
                 evo_app.collect_process(None, q)

@@ -7,6 +7,7 @@ from pathlib import Path
 from threading import Lock
 
 import pack_storage
+from evo_log import format_prefix
 from pack_counter import PackCounter
 from pack_storage import save_receipt_webp
 from pack_vision import PackScreenDetector
@@ -17,7 +18,6 @@ PACK_LOG_MAX_BYTES = 1_000_000
 PACK_LOG_BACKUPS = 3
 _PACK_LOG_LOCK = Lock()
 _PACK_MODULE = Path(__file__).stem
-_PACK_LEVELS = {"DEBUG": "D", "INFO": "I", "WARN": "W", "WARNING": "W", "ERROR": "E", "CRITICAL": "E"}
 
 
 def _append_pack_log(path, now, message, level="INFO", *, mono=None):
@@ -44,11 +44,11 @@ def _append_pack_log(path, now, message, level="INFO", *, mono=None):
             except OSError:
                 # Windows 上跟读日志的程序可能拦住改名，继续追加到当前文件。
                 pass
-            level_code = _PACK_LEVELS.get(str(level).upper(), "I")
             mono_value = time.monotonic() if mono is None else mono
             wall = f"{now:%Y-%m-%d %H:%M:%S}.{now.microsecond // 1000:03d}"
+            prefix = format_prefix(mono_value, level=level, module=_PACK_MODULE, wall=wall)
             with path.open("a", encoding="utf-8") as handle:
-                handle.write(f"[{mono_value:.3f} {wall}] [{level_code}|{_PACK_MODULE}] {message}\n")
+                handle.write(f"{prefix} {message}\n")
         except OSError:
             pass
 

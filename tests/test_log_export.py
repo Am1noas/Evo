@@ -17,7 +17,7 @@ class ExportReadTest(unittest.TestCase):
         raw = (
             "[25680.199 2026-12-16 23:59:59.123] [I|live_collect] 开始\n"
             "2026-12-17 00:00:00 [INFO] 旧格式\n"
-            "[25680.299 2026-12-17 00:00:01.456] [W|status_log] [00:00:01] 警告\n"
+            "[25680.299 2026-12-17 00:00:01.456] [W|live_collect] [00:00:01] 警告\n"
             "  续行\n"
         )
         with TemporaryDirectory() as tmp:

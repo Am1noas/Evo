@@ -32,7 +32,6 @@ import logging
 import multiprocessing
 import os
 import platform
-import re
 import shutil
 import socket
 import sys
@@ -41,8 +40,6 @@ import time
 import traceback
 import webbrowser
 from ctypes import wintypes
-from datetime import datetime
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from queue import Empty
 
@@ -69,9 +66,10 @@ import game_window  # noqa: E402
 import hotkey  # noqa: E402
 import storage  # noqa: E402
 import webview2  # noqa: E402
+from evo_log import QueueLogHandler, make_log, setup_logging, write_log  # noqa: E402
 from game_detect import GAME_PROCESSES, game_running  # noqa: E402
 from icons import base_icon  # noqa: E402
-from paths import ASSETS_DIR, CAPTURES_DIR, DATA_DIR, DB_PATH, FROZEN, LOG_DIR  # noqa: E402
+from paths import ASSETS_DIR, CAPTURES_DIR, DATA_DIR, DB_PATH, FROZEN  # noqa: E402
 
 APP_NAME = "Evo"
 # 同一个数据文件夹只能运行一个 Evo（防止同一局被记两遍）；数据文件夹不同（比如测试用的临时文件夹）互不影响
@@ -156,120 +154,6 @@ def _wait_and_report_hotkey(key, wait_seconds, log, notify, update_menu, stopped
     update_menu()
 
 
-# ---------- 运行记录 ----------
-
-_LEVEL_LABELS = {
-    logging.DEBUG: "D",
-    logging.INFO: "I",
-    logging.WARNING: "W",
-    logging.ERROR: "E",
-    logging.CRITICAL: "E",
-}
-_WARN_GLYPH = re.compile(r"^(\[\d{2}:\d{2}:\d{2}\] | {11})?⚠\s*")
-
-
-def _module_from_frame(frame):
-    """调用日志的文件模块名，和 logging 的 record.module 口径一致。"""
-    name = os.path.splitext(os.path.basename(frame.f_code.co_filename))[0]
-    return name if name and not name.startswith("<") else "evo"
-
-
-def _log_meta(record):
-    """取记录原来的单调时间、墙上时间和文件模块，子进程转发时一并带回主进程。"""
-    mono = getattr(record, "evo_mono", None)
-    if mono is None:  # 直接 logger.info 的普通记录
-        mono = time.monotonic()
-    created = getattr(record, "evo_created", record.created)
-    module = getattr(record, "evo_module", None) or getattr(record, "module", None) or "evo"
-    return mono, created, module
-
-
-class _EvoFormatter(logging.Formatter):
-    """统一输出 [单调秒 墙上时间(毫秒)] [级别|文件模块]，不修改全局 logging 级别名。"""
-
-    def __init__(self):
-        super().__init__("%(evo_prefix)s %(message)s")
-
-    def format(self, record):
-        # 同一条记录可能交给文件和控制台两个 handler，第一次格式化时定下单调时间，避免两行差几毫秒
-        if not hasattr(record, "evo_mono"):
-            record.evo_mono = time.monotonic()
-        created = getattr(record, "evo_created", record.created)
-        module = getattr(record, "evo_module", None) or getattr(record, "module", None) or "evo"
-        level = _LEVEL_LABELS.get(record.levelno, "I")
-        wall = datetime.fromtimestamp(created).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-        record.evo_prefix = f"[{record.evo_mono:.3f} {wall}] [{level}|{module}]"
-        return super().format(record)
-
-
-class _QueueLogHandler(logging.Handler):
-    """把子进程里写进 evo 日志器的记录带真实级别转发回托盘主进程。"""
-
-    def __init__(self, queue):
-        super().__init__(logging.INFO)
-        self.queue = queue
-        self.setFormatter(logging.Formatter("%(message)s"))
-
-    def emit(self, record):
-        try:
-            mono, created, module = _log_meta(record)
-            self.queue.put(("log", record.levelno, self.format(record), mono, created, module))
-        except Exception:  # noqa: BLE001 子进程日志转发失败不能反向打断主业务
-            pass
-
-
-def _emit_log(logger, msg, level=None, *, module="evo", mono=None, created=None):
-    """单点分级写入：带显式级别直写，否则自动识别行首 ⚠ 告警（落盘去重 ⚠）和 Traceback 错误。"""
-    text = str(msg)
-    if level is None:
-        if "Traceback (most recent call last):" in text:
-            level = logging.ERROR
-        elif _WARN_GLYPH.match(text) or any(_WARN_GLYPH.match(line) for line in text.splitlines()[1:]):
-            # 此处有意为之 多行块内子行带告警标记时整块升档 WARN 保证按级别筛选不漏总结页异常明细
-            level = logging.WARNING
-        else:
-            level = logging.INFO
-    if level == logging.WARNING and _WARN_GLYPH.match(text):
-        # 此处有意为之 仅在落盘入口剥离行首 ⚠ 避免与 W 级别前缀重复 且不破坏单测内存回调断言
-        text = _WARN_GLYPH.sub(lambda m: m.group(1) or "", text, count=1)
-    if mono is None:
-        mono = time.monotonic()
-    if created is None:
-        created = time.time()
-    logger.log(level, "%s", text, extra={
-        "evo_module": module, "evo_mono": mono, "evo_created": created,
-    })
-
-
-def _make_log(logger):
-    """生成兼容普通单参 log(msg) 回调且支持显式级别路由的日志函数。"""
-    def emit(msg, level=None, *, module=None, mono=None, created=None):
-        if module is None:
-            module = _module_from_frame(sys._getframe(1))
-        if mono is None or created is None:
-            now_mono, now_created = time.monotonic(), time.time()
-            mono = now_mono if mono is None else mono
-            created = now_created if created is None else created
-        _emit_log(logger, msg, level, module=module, mono=mono, created=created)
-
-    emit._emit_level = emit
-    return emit
-
-
-def _write_log(log, msg, level=None, *, mono=None, created=None, module=None):
-    """优先走带级别路由的日志入口，单测传入普通 list.append 时原样回退单参调用。"""
-    if hasattr(log, "_emit_level"):
-        if module is None:
-            module = _module_from_frame(sys._getframe(1))
-        if mono is None or created is None:
-            now_mono, now_created = time.monotonic(), time.time()
-            mono = now_mono if mono is None else mono
-            created = now_created if created is None else created
-        log._emit_level(msg, level, module=module, mono=mono, created=created)
-    else:
-        log(msg)
-
-
 def _startup_env_summary():
     """启动时拼一行紧凑环境指纹，排查单份 evo.log 时即可看到系统、分辨率与核心开关。"""
     import pc_info
@@ -302,21 +186,6 @@ def _startup_env_summary():
     parts.append(f"语言 {cfg.get('game_language') or 'auto'}")
     parts.append(f"比例 {cfg.get('game_aspect') or 'auto'}")
     return "环境：" + "｜".join(parts)
-
-
-def setup_logging():
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
-    logger = logging.getLogger("evo")
-    logger.setLevel(logging.INFO)
-    formatter = _EvoFormatter()
-    handler = RotatingFileHandler(LOG_DIR / "evo.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8")
-    handler.setFormatter(formatter)
-    logger.addHandler(handler)
-    if sys.stdout is not None:  # 用源码运行时同时打印到终端；打包后没有终端
-        stream = logging.StreamHandler(sys.stdout)
-        stream.setFormatter(formatter)
-        logger.addHandler(stream)
-    return logger
 
 
 # ---------- 只运行一个 ----------
@@ -403,7 +272,7 @@ def start_update_checker(log, notify, stop, first_delay=UPDATE_FIRST_DELAY):
                 result = update_check.check(attempts=2)  # 网不好时隔几秒再试一次
                 if not result["ok"]:
                     if result["error"] != last_error:
-                        _write_log(log, f"检查新版本：没查到（{result['error']}）", logging.WARNING)
+                        write_log(log, f"检查新版本：没查到（{result['error']}）", logging.WARNING)
                     last_error = result["error"]
                 else:
                     last_error = None
@@ -569,7 +438,7 @@ def start_telemetry(log, stop, first_delay=STATS_FIRST_DELAY):
                 result = telemetry.send()
                 if result is not None and not result["ok"]:
                     if result["error"] != last_error:
-                        _write_log(log, f"匿名统计：没发出去（{result['error']}），下次再发", logging.WARNING)
+                        write_log(log, f"匿名统计：没发出去（{result['error']}），下次再发", logging.WARNING)
                     last_error = result["error"]
                 elif result is not None:
                     last_error = None
@@ -579,7 +448,7 @@ def start_telemetry(log, stop, first_delay=STATS_FIRST_DELAY):
             except Exception as e:  # noqa: BLE001 线程里抛出去就再也不会发了，开关还显示"开"，玩家看不出来（2026-12-06）
                 text, failed = thread_error("匿名统计：发送时出错，下次再试", e, failed)
                 if text:
-                    _write_log(log, text, logging.ERROR)
+                    write_log(log, text, logging.ERROR)
             if stop.wait(STATS_EVERY):
                 return
 
@@ -663,8 +532,8 @@ def collect_process(stop, queue):
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     evo_logger = logging.getLogger("evo")
     old_level, old_propagate = evo_logger.level, evo_logger.propagate
-    q_handler = _QueueLogHandler(queue)
-    evo_logger.setLevel(logging.INFO)
+    q_handler = QueueLogHandler(queue)
+    evo_logger.setLevel(logging.DEBUG)
     evo_logger.propagate = False
     evo_logger.addHandler(q_handler)
     try:
@@ -672,7 +541,7 @@ def collect_process(stop, queue):
         from capture import NeedRestart
 
         try:
-            live_collect.collect(stop=stop, log=_make_log(evo_logger), status=_QueueStatus(queue),
+            live_collect.collect(stop=stop, log=make_log(evo_logger), status=_QueueStatus(queue),
                                  usage_root=os.getppid())  # 对局中的占用：从托盘程序算起（连同窗口）
         except NeedRestart as e:  # 刚把 Evo 设成「节能」（capture.py）：新开的记录程序才生效
             queue.put(("restart", str(e)))
@@ -807,7 +676,7 @@ class Recorder:
             if elapsed <= self.heartbeat_timeout:
                 return
             reason = f"已 {elapsed:.0f} 秒未收到心跳（超过 {self.heartbeat_timeout} 秒）"
-        _write_log(self.log, f"记录子程序可能卡住（{reason}），正在结束并重启", logging.WARNING)
+        write_log(self.log, f"记录子程序可能卡住（{reason}），正在结束并重启", logging.WARNING)
         proc, stop_evt = self._proc, self._stop
         self._killed_proc = proc
         self._proc = None
@@ -825,7 +694,7 @@ class Recorder:
                 proc.join(timeout=2)
         if self._restarted:
             self._last_error = time.monotonic()
-            _write_log(self.log, f"刚才已经马上重来过一次，{RETRY_AFTER_ERROR} 秒后重试", logging.WARNING)
+            write_log(self.log, f"刚才已经马上重来过一次，{RETRY_AFTER_ERROR} 秒后重试", logging.WARNING)
         else:
             self._restarted = True
             self._start_collect()
@@ -843,7 +712,7 @@ class Recorder:
                     extra = {}
                     if len(rest) >= 5:
                         extra = {"mono": rest[2], "created": rest[3], "module": rest[4]}
-                    _write_log(self.log, rest[1], rest[0], **extra)
+                    write_log(self.log, rest[1], rest[0], **extra)
                 else:
                     self.log(rest[0])
             elif kind == "heartbeat":
@@ -863,14 +732,14 @@ class Recorder:
                 if current:
                     if self._restarted:
                         self._last_error = time.monotonic()
-                        _write_log(self.log, f"{rest[0]}；刚才已经马上重来过一次，{RETRY_AFTER_ERROR} 秒后重试", logging.WARNING)
+                        write_log(self.log, f"{rest[0]}；刚才已经马上重来过一次，{RETRY_AFTER_ERROR} 秒后重试", logging.WARNING)
                     else:
                         self._restarted = True
-                        _write_log(self.log, f"{rest[0]}，马上重新开始记录", logging.WARNING)
+                        write_log(self.log, f"{rest[0]}，马上重新开始记录", logging.WARNING)
             elif kind == "error":
                 if current:
                     self._last_error = time.monotonic()
-                    _write_log(self.log, f"记录出错，{RETRY_AFTER_ERROR} 秒后重试：\n{rest[0]}", logging.ERROR)
+                    write_log(self.log, f"记录出错，{RETRY_AFTER_ERROR} 秒后重试：\n{rest[0]}", logging.ERROR)
         self._wake.set()
 
     def _stop_collect(self):
@@ -884,7 +753,7 @@ class Recorder:
             # 那会让"点安装要等好几分钟"，是产品决定，留给维护者定
             self._proc.join(timeout=COLLECT_EXIT_WAIT)
             if self._proc.is_alive():
-                _write_log(self.log, f"记录子程序 {COLLECT_EXIT_WAIT} 秒内没有停下（可能还在转 MP4 或剪高光），强制结束", logging.ERROR)
+                write_log(self.log, f"记录子程序 {COLLECT_EXIT_WAIT} 秒内没有停下（可能还在转 MP4 或剪高光），强制结束", logging.ERROR)
                 self._proc.terminate()
         self._last_heartbeat = None
         self._proc_started_at = None
@@ -943,7 +812,7 @@ def _quarantine_webview_cache(cache_dir, log, *, keep=MAX_BROKEN_BACKUPS):
     except OSError as exc:
         if moved == 0:
             shutil.rmtree(backup, ignore_errors=True)
-        _write_log(log, f"隔离旧 WebView2 缓存失败（{exc}），继续重试", logging.WARNING)
+        write_log(log, f"隔离旧 WebView2 缓存失败（{exc}），继续重试", logging.WARNING)
         return False
     if moved:
         log(f"已隔离可能损坏的 WebView2 缓存到 webview/{backup.name}")
@@ -1093,10 +962,10 @@ class PanelServer:
             elif kind == "log":
                 if len(detail) >= 5:
                     levelno, text, mono, created, module = detail[:5]
-                    _write_log(self.log, text, levelno, mono=mono, created=created, module=module)
+                    write_log(self.log, text, levelno, mono=mono, created=created, module=module)
                 else:
                     levelno, text = detail
-                    _write_log(self.log, text, levelno)
+                    write_log(self.log, text, levelno)
             else:
                 problem = kind, detail
         if problem is None:
@@ -1109,7 +978,7 @@ class PanelServer:
             with self._lock:
                 self._no_webview2 = True
                 self._webview_broken = True
-            _write_log(self.log, f"WebView2 初始化超时（{detail}），保留现有缓存并改用独立应用窗口或浏览器打开面板", logging.WARNING)
+            write_log(self.log, f"WebView2 初始化超时（{detail}），保留现有缓存并改用独立应用窗口或浏览器打开面板", logging.WARNING)
             self._open_fallback(url)
             return
         if kind == "webview2-failed":
@@ -1127,19 +996,19 @@ class PanelServer:
                     self._no_webview2 = True
                     self._webview_broken = True
             if should_retry:
-                _write_log(self.log, f"WebView2 初始化失败（{detail}），清理窗口缓存后重试一次", logging.WARNING)
+                write_log(self.log, f"WebView2 初始化失败（{detail}），清理窗口缓存后重试一次", logging.WARNING)
                 _quarantine_webview_cache(DATA_DIR / "webview", self.log)
                 self._spawn_window(url)
                 return
-            _write_log(self.log, f"WebView2 初始化失败（{detail}），改用独立应用窗口或浏览器打开面板", logging.ERROR)
+            write_log(self.log, f"WebView2 初始化失败（{detail}），改用独立应用窗口或浏览器打开面板", logging.ERROR)
             self._open_fallback(url)
             return
         if kind == "no-webview2":
             with self._lock:
                 self._no_webview2 = True
-            _write_log(self.log, f"电脑上没有 WebView2（{detail}），改用独立应用窗口或浏览器打开面板", logging.WARNING)
+            write_log(self.log, f"电脑上没有 WebView2（{detail}），改用独立应用窗口或浏览器打开面板", logging.WARNING)
         else:
-            _write_log(self.log, f"Evo 窗口打不开，改用独立应用窗口或浏览器打开面板。原因：\n{detail}", logging.ERROR)
+            write_log(self.log, f"Evo 窗口打不开，改用独立应用窗口或浏览器打开面板。原因：\n{detail}", logging.ERROR)
         self._open_fallback(url)
 
     def _start_server(self):
@@ -1155,11 +1024,11 @@ class PanelServer:
                 except SystemExit as exc:
                     if exc.code != 1 or not isinstance(exc.__context__, OSError):
                         raise
-                    _write_log(self.log, f"面板端口 {port} 无法监听：{exc.__context__}", logging.WARNING)
+                    write_log(self.log, f"面板端口 {port} 无法监听：{exc.__context__}", logging.WARNING)
                 else:
                     break
             else:
-                _write_log(self.log, "打开面板失败：本机端口 5000–5019 均无法监听", logging.ERROR)
+                write_log(self.log, "打开面板失败：本机端口 5000–5019 均无法监听", logging.ERROR)
                 return None
             threading.Thread(target=self._server.serve_forever, name="panel", daemon=True).start()
             threading.Thread(target=panel_app.warm_templates, name="panel-templates", daemon=True).start()
@@ -1373,7 +1242,7 @@ def main():
 
     hold_app_mutex()
     logger = setup_logging()
-    log = _make_log(logger)
+    log = make_log(logger)
     # 后台线程里没接住的错误也写进日志（打包后没有终端窗口，出了问题只能看日志）
     threading.excepthook = lambda a: logger.error(f"后台线程 {a.thread.name if a.thread else ''} 出错",
                                                   exc_info=(a.exc_type, a.exc_value, a.exc_traceback))

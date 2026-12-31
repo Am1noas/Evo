@@ -14,6 +14,7 @@
 """
 
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -372,15 +373,10 @@ def collect_hotpath_checks():
 
     db = DATA_DIR / "live-collect-test" / "hotpath.db"
     db.parent.mkdir(parents=True, exist_ok=True)
-    checkpoints = []
-    match_tags = []
+    status_lines = []
 
-    def record_checkpoint(line):
-        if "[INFO] 在" in line:
-            message, _, detail = line.split("[INFO] ", 1)[1].partition("｜局 ")
-            checkpoints.append((state["frame"], message))
-            if detail:
-                match_tags.append(detail.split("｜", 1)[0])
+    def record_status(module, message):
+        status_lines.append((state["frame"], module, message))
 
     with mock.patch.object(live_collect.wgc_capture, "GameCamera", FakeCam), \
             mock.patch.object(live_collect, "time", FakeClock()), \
@@ -401,9 +397,10 @@ def collect_hotpath_checks():
             mock.patch.object(live_collect.Hud, "top_snip", return_value="top"), \
             mock.patch.object(live_collect.Hud, "changed", return_value=False), \
             mock.patch.object(live_collect.Hud, "own_name_snip", return_value="Me"), \
-            mock.patch.object(live_collect.Hud, "read_name", return_value="Me"):
+            mock.patch.object(live_collect.Hud, "read_name", return_value="Me"), \
+            mock.patch.object(live_collect, "EVO_LOGI_10s", side_effect=record_status):
         # 帧序 1=开局 2=存活 3=冠军 奇数帧存活转冠军横幅必须当帧命中
-        live_collect.collect(db_path=db, stop=stop, log=record_checkpoint, match_interval=0.3, game_aspect="16:9")
+        live_collect.collect(db_path=db, stop=stop, log=lambda _line: None, match_interval=0.3, game_aspect="16:9")
 
     conn = storage.connect(db)
     placements = [r["placement"] for r in conn.execute("SELECT placement FROM matches ORDER BY match_id")]
@@ -412,13 +409,16 @@ def collect_hotpath_checks():
     code_vars = co.co_varnames + co.co_cellvars
     out[f"局内存活转吃鸡奇数首帧即认出冠军横幅（placements={placements}, detect={detect_calls}）"] = (
         placements == [1] and "冠军" in detect_calls and "存活" not in detect_calls)
-    out[f"跳过总结页时立即报入库，第三张大厅新帧才切页（{checkpoints}）"] = (
-        len(match_tags) == 4 and len(set(match_tags)) == 1
-        and checkpoints == [(1, "在 #1(预计) 编号局内（开局画面｜排位）｜进局"),
-                        (2, "在 #1(预计) 编号局内（存活｜排位）"),
-                        (3, "在局外（识别到：冠军横幅）｜离开 #1(预计)"),
-                        (4, "在局外（识别到：冠军横幅）｜入库 #1"),
-                        (8, "在局外（识别到：大厅）")])
+    out[f"状态快照直接由 live_collect 输出（{status_lines}）"] = status_lines == [
+        (1, "live_collect", "对局 #1(预计)｜识别中｜排位"),
+        (2, "live_collect", "对局 #1(预计)｜存活｜排位"),
+        (3, "live_collect", "局外｜冠军横幅"),
+        (4, "live_collect", "局外｜大厅"),
+        (5, "live_collect", "局外｜大厅"),
+        (6, "live_collect", "局外｜大厅"),
+        (7, "live_collect", "局外｜大厅"),
+        (8, "live_collect", "局外｜大厅"),
+    ]
     out[f"collect() 无 champion_skip 且退出 gc 时 detector 已释放（alive={state['detector_alive_at_gc']}）"] = (
         not hasattr(live_collect, "champion_skip")
         and "detect_screen" not in code_vars
@@ -802,12 +802,45 @@ def squad_out_debounce_and_recover_checks():
     }
 
 
+def match_trace_checks():
+    """录像短号：误判恢复沿用，回大厅换号，明确下一局时预览并提交新号。"""
+    match = SimpleNamespace(active=True, started=datetime(2026, 12, 6, 21, 30, 0))
+    trace = live_collect._MatchTrace()
+    first = trace.match_tag(match)
+    entered1 = trace.observe(match, screen="match_start", active_frame=True)
+    same = trace.match_tag(match)
+    match.active = False
+    trace.observe(match, screen="eliminated", active_frame=True)
+    recovered = trace.match_tag(match)
+    match.active = True
+    trace.observe(match, screen="hud", active_frame=True)
+    resumed = trace.match_tag(match)
+    match.active = False
+    trace.observe(match, screen="lobby", active_frame=True)
+    preview = trace.match_tag(match)
+    trace.before_next_match()
+    second = trace.match_tag(match)
+    match.active, match.started = True, datetime(2026, 12, 6, 22, 0, 0)
+    entered2 = trace.observe(match, screen="match_start", active_frame=True)
+    committed = trace.match_tag(match)
+    logs = []
+    live_collect.match_recording._tagged(logs.append, first)("录像开始")
+    prefix = first.rsplit("-", 1)[0]
+    return {
+        f"录像短号误判恢复沿用、回大厅后换下一号（{first}, {second}）":
+            len(prefix) == 6 and all(c in "0123456789abcdef" for c in prefix)
+            and first.endswith("-1") and second.endswith("-2") and preview == second
+            and entered1 and entered2 and same == recovered == resumed == first and committed == second
+            and logs == [f"录像开始｜局 {first}"],
+    }
+
+
 def main():
     print("记录程序存截图存不下（总结页先入库）；补全过的局读队友用哪一帧")
     return report({**disk_full_checks(), **catch_up_checks(), **newer_frame_checks(), **snapshot_checks(),
                    **classify_checks(), **collect_hotpath_checks(),
                    **foreground_pause_checks(), **recording_failure_checks(), **recording_handoff_checks(),
-                   **squad_out_debounce_and_recover_checks()})
+                   **squad_out_debounce_and_recover_checks(), **match_trace_checks()})
 
 
 if __name__ == "__main__":

@@ -25,11 +25,11 @@ import ctypes
 import logging
 import os
 import subprocess
-import time
 import webbrowser
 import winreg
 from pathlib import Path
 
+from evo_log import WindowLogHandler
 from paths import APP_DIR, DATA_DIR, EXE_DIR, FROZEN
 
 SETUP_NAME = "MicrosoftEdgeWebview2Setup.exe"
@@ -306,26 +306,6 @@ def unblock(log, root=APP_DIR):
     return removed
 
 
-class _WindowLogHandler(logging.Handler):
-    """把独立窗口子进程写进 evo 日志器的记录通过既有队列转发回托盘主进程。"""
-
-    def __init__(self, queue):
-        super().__init__(logging.INFO)
-        self.queue = queue
-        self.setFormatter(logging.Formatter("%(message)s"))
-
-    def emit(self, record):
-        try:
-            mono = getattr(record, "evo_mono", None)
-            if mono is None:
-                mono = time.monotonic()
-            created = getattr(record, "evo_created", record.created)
-            module = getattr(record, "evo_module", None) or getattr(record, "module", None) or "evo"
-            self.queue.put(("log", (record.levelno, self.format(record), mono, created, module)))
-        except Exception:  # noqa: BLE001 窗口日志转发失败不能阻断界面交互
-            pass
-
-
 def install_portable(*, progress=True, log=None):
     """下载免安装版 WebView2 运行时到程序目录或数据目录。返回 (ok, detail, runtime_dir 或 None)。"""
     import webview2_dl
@@ -340,10 +320,10 @@ def run_window(url, focus, queue):
     pwv_logger = logging.getLogger("pywebview")
     old_level, old_propagate = evo_logger.level, evo_logger.propagate
     old_pwv_level, old_pwv_propagate = pwv_logger.level, pwv_logger.propagate
-    q_handler = _WindowLogHandler(queue)
-    pwv_handler = _WindowLogHandler(queue)
+    q_handler = WindowLogHandler(queue)
+    pwv_handler = WindowLogHandler(queue)
     pwv_handler.setLevel(logging.WARNING)
-    evo_logger.setLevel(logging.INFO)
+    evo_logger.setLevel(logging.DEBUG)
     evo_logger.propagate = False
     evo_logger.addHandler(q_handler)
     pwv_logger.setLevel(logging.WARNING)

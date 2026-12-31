@@ -16,7 +16,7 @@ ensure_path(CODE)
 
 import fake_game  # noqa: F401 先切到临时数据目录避免碰正式配置
 
-import evo_app
+import evo_log
 import evo_usage
 import in_match
 import live_collect
@@ -327,9 +327,9 @@ class LogDensityTest(unittest.TestCase):
         logger.propagate = False
         logger.setLevel(logging.INFO)
         handler = _MemHandler()
-        handler.setFormatter(evo_app._EvoFormatter())
+        handler.setFormatter(evo_log.EvoFormatter())
         logger.addHandler(handler)
-        emit = evo_app._make_log(logger)
+        emit = evo_log.make_log(logger)
         emit("[10:00:00] 第 1 局（编号 9）：第 - 名，击杀/助攻/击倒 1/0/1，伤害 200\n           ⚠ 名次没读出来")
         emit("[10:01:00] ⚠ 对局中：倒地判定异常抖动（3 分钟内 3 次不足 3 秒的倒地/起身）")
         emit("⚠ 对局中意外加载识别模型（用时 150 毫秒）")
