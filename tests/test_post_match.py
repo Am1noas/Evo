@@ -719,6 +719,97 @@ class PostMatchContractTest(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_deleted_match_xp_reset_does_not_poison_next_match(self):
+        """契约 7：删局后经验值页触发重置不得置位 xp_done，后续对局可正常落库 RP 与段位且不复活已删对局。"""
+        conn = storage.connect(":memory:")
+        self.addCleanup(conn.close)
+        t0 = datetime(2026, 12, 24, 20, 0, 0)
+        stamp1 = f"{t0:{post_match.STAMP}}"
+        pm = post_match.PostMatch(conn, log=lambda *_: None)
+
+        # 第 1 局总结页入库后在面板删除 随后第 1 局完整经验值页到达
+        summary1 = {"placement": 6, "kills": 2, "assists": 1, "damage": 780}
+        m1 = storage.insert_match(conn, {"ended_at": stamp1, **summary1})
+        storage.save_readings(conn, m1, post_match.SOURCE_SUMMARY, summary1, stamp1)
+        pm.on_summary_saved(m1, summary1, t0)
+        storage.delete_match(conn, m1)
+
+        xp1 = {
+            "rp_delta": 35,
+            "placement": 6,
+            "kills": 2,
+            "assists": 1,
+            "rank_tier": "钻石",
+            "rank_division": "III",
+            "rank_progress": 420,
+            "raw": {},
+        }
+        pm.on_xp(xp1, [], None, t0 + timedelta(seconds=10))
+        self.assertFalse(pm.xp_done)
+        self.assertIsNone(pm.xp_match_id)
+        self.assertIsNone(storage.get_match(conn, m1))
+        self.assertEqual(storage.readings_of(conn, m1), [])
+
+        # 不经 finish 直接进入第 2 局总结页与经验值页
+        t2 = t0 + timedelta(minutes=15)
+        stamp2 = f"{t2:{post_match.STAMP}}"
+        summary2 = {"placement": 3, "kills": 4, "assists": 2, "damage": 1450}
+        m2 = storage.insert_match(conn, {"ended_at": stamp2, **summary2})
+        storage.save_readings(conn, m2, post_match.SOURCE_SUMMARY, summary2, stamp2)
+        pm.on_summary_saved(m2, summary2, t2)
+        self.assertTrue(pm.xp_pending())
+
+        xp2 = {
+            "rp_delta": 128,
+            "placement": 3,
+            "kills": 4,
+            "assists": 2,
+            "rank_tier": "钻石",
+            "rank_division": "III",
+            "rank_progress": 548,
+            "raw": {},
+        }
+        self.assertTrue(pm.on_xp(xp2, [], None, t2 + timedelta(seconds=8)))
+        self.assertTrue(pm.xp_done)
+        self.assertEqual(pm.xp_match_id, m2)
+
+        row2 = storage.get_match(conn, m2)
+        self.assertEqual(row2["rp_delta"], 128)
+        self.assertEqual(row2["rank_tier"], "钻石")
+        self.assertEqual(row2["rank_division"], "III")
+        self.assertEqual(row2["rank_progress"], 548)
+
+        pm.finish(returned_to_lobby=True)
+        self.assertIsNone(storage.get_match(conn, m1))
+        self.assertEqual(storage.readings_of(conn, m1), [])
+        self.assertEqual([r["match_id"] for r in storage.all_matches(conn)], [m2])
+
+        # 删局后经验值页到达并立即调用 finish 同样不会复活已删对局
+        t3 = t2 + timedelta(minutes=20)
+        stamp3 = f"{t3:{post_match.STAMP}}"
+        summary3 = {"placement": 9, "kills": 1, "assists": 0, "damage": 320}
+        m3 = storage.insert_match(conn, {"ended_at": stamp3, **summary3})
+        storage.save_readings(conn, m3, post_match.SOURCE_SUMMARY, summary3, stamp3)
+        pm.on_summary_saved(m3, summary3, t3)
+        storage.delete_match(conn, m3)
+        xp3 = {
+            "rp_delta": -20,
+            "placement": 9,
+            "kills": 1,
+            "assists": 0,
+            "rank_tier": "钻石",
+            "rank_division": "III",
+            "rank_progress": 528,
+            "raw": {},
+        }
+        pm.on_xp(xp3, [], None, t3 + timedelta(seconds=6))
+        self.assertFalse(pm.xp_done)
+        self.assertIsNone(pm.xp_match_id)
+        pm.finish(returned_to_lobby=True)
+        self.assertIsNone(storage.get_match(conn, m3))
+        self.assertEqual(storage.readings_of(conn, m3), [])
+        self.assertEqual([r["match_id"] for r in storage.all_matches(conn)], [m2])
+
 
 def main() -> bool:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(PostMatchContractTest)

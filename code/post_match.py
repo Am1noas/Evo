@@ -1379,7 +1379,8 @@ class PostMatch:
             note = "经验值页和这段时间的总结页对不上（" + "；".join(conflicts) + "），可能是另一局，请核对"
             self.xp_match_id = self._insert_xp_only(reading, True, [note], path, when, with_others=False)
         else:
-            self._apply(reading)
+            if not self._apply(reading):
+                return
             self.xp_match_id = self.match_id
         self.xp_done = True
 
@@ -1424,7 +1425,7 @@ class PostMatch:
         if not self._match_exists(self.match_id):
             # 此处有意为之 删局后清空整轮状态避免补写孤儿 readings 或在 finish 复活
             self.reset()
-            return
+            return False
         fields, note, checked = self._rank_fields(reading, self.match_id, self.xp[3])  # 段数读错的改过来（G1）
         storage.update_match(self.conn, self.match_id, fields)
         if checked:
@@ -1435,6 +1436,7 @@ class PostMatch:
             self.log(note)
         self._save_xp(self.match_id)
         self._settle(self.match_id)
+        return True
 
     def _save_xp(self, match_id):
         reading, _, _, when = self.xp
