@@ -13,6 +13,7 @@ from pathlib import Path
 import account
 import account_store
 import app_settings
+from evo_log import EVO_LOGI, EVO_LOGW
 from paths import DB_PATH
 
 SETTING = "match_sync_account"
@@ -152,7 +153,7 @@ class Sender:
         return sent
 
 
-def start(log, stop):
+def start(stop):
     def loop():
         sender = Sender()
         delay = EVERY
@@ -167,13 +168,13 @@ def start(log, stop):
                 try:
                     sent = sender.run(identity["id"], account.device_id(), stop)
                     if sent:
-                        log(f"手机战绩同步：已发送 {sent} 条变更")
+                        EVO_LOGI("match_sync", f"手机战绩同步：已发送 {sent} 条变更")
                     last_error = None
                     delay = EVERY
                 except (account.AccountError, OSError, sqlite3.Error, ValueError) as error:
                     code = getattr(error, "code", None) or type(error).__name__
                     if code != last_error:
-                        log(f"手机战绩同步：暂未完成（{code}），稍后重试")
+                        EVO_LOGW("match_sync", f"手机战绩同步：暂未完成（{code}），稍后重试")
                     last_error = code
                     delay = min(delay * 2, 300)
         finally:

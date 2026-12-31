@@ -17,7 +17,6 @@ import atexit
 import base64
 import hashlib
 import json
-import logging
 import os
 from pathlib import Path
 import stat
@@ -27,8 +26,8 @@ import threading
 import time
 
 import paths
+from evo_log import EVO_LOGD, EVO_LOGW
 
-log = logging.getLogger("evo")
 
 SAMPLE_RATE = 8000  # 降采到 8 kHz 单声道足够还原 50ms 枪声/人声包络，且 CPU/管道吞吐很低
 BUCKET_SECONDS = 0.05  # 默认 50ms 一个峰值桶（400 样本 = 800 字节）
@@ -223,7 +222,7 @@ def write_cache(video, step, duration, peaks_b64, data_dir=None, max_bytes=CACHE
         os.replace(tmp, cp)
     except OSError as exc:
         _unlink_quiet(tmp)
-        log.debug("录像波形：写缓存失败 %s：%s", cp, exc)
+        EVO_LOGD("recording_waveform", "录像波形：写缓存失败 %s：%s", cp, exc)
         return False
     evict_cache(cp.parent, max_bytes=max_bytes, keep=cp)
     return True
@@ -408,7 +407,7 @@ def stream_pcm(
     try:
         proc = _spawn_ffmpeg(command, popen=popen)
     except OSError as exc:
-        log.warning("录像音频抽流：启动 ffmpeg 失败：%s", exc)
+        EVO_LOGW("recording_waveform", "录像音频抽流：启动 ffmpeg 失败：%s", exc)
         return {"ok": False, "reason": "no_ffmpeg", "bytes": 0}
 
     if on_proc is not None and on_proc(proc) is False:
@@ -498,14 +497,14 @@ def stream_pcm(
     if cancel_event is not None and cancel_event.is_set():
         return {"ok": False, "reason": "cancelled", "bytes": read_bytes}
     if timed_out.is_set():
-        log.warning("录像音频抽流：提取超时（%.0f 秒）：%s", timeout, Path(video).name)
+        EVO_LOGW("recording_waveform", "录像音频抽流：提取超时（%.0f 秒）：%s", timeout, Path(video).name)
         return {"ok": False, "reason": "timeout", "bytes": read_bytes}
 
     stderr_text = stderr_buf.decode("utf-8", "replace").strip()
     if proc.returncode != 0:
         if _is_no_audio_stderr(stderr_text):
             return {"ok": False, "reason": "no_audio", "bytes": read_bytes}
-        log.warning("录像音频抽流：ffmpeg 失败（退出码 %s）：%s", proc.returncode, stderr_text[:240])
+        EVO_LOGW("recording_waveform", "录像音频抽流：ffmpeg 失败（退出码 %s）：%s", proc.returncode, stderr_text[:240])
         return {"ok": False, "reason": "error", "bytes": read_bytes}
 
     if read_bytes == 0:
