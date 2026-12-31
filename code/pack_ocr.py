@@ -37,7 +37,15 @@ def normalize_hdr_frame(frame):
         return frame
     height, width = frame.shape[:2]
     step = max(1, min(height, width) // 48)
-    counts = np.bincount(frame[::step, ::step].ravel(), minlength=256)
+    sample = np.ascontiguousarray(frame[::step, ::step])
+    # 此处有意为之 先裁掉超宽屏或异形比例的纯黑黑边 避免黑边把 p1 和 p5 拉到 0 导致跳过 HDR 归一化
+    active = (sample[:, :, 0] | sample[:, :, 1] | sample[:, :, 2]) != 0
+    rows = np.flatnonzero(active.sum(axis=1) > active.shape[1] // 4)
+    cols = np.flatnonzero(active.sum(axis=0) > active.shape[0] // 4)
+    if not rows.size or not cols.size:
+        return frame
+    sample = sample[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
+    counts = np.bincount(sample.ravel(), minlength=256)
     total = int(counts.sum())
     if not total:
         return frame

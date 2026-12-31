@@ -585,6 +585,20 @@ def hdr_and_six_row_checks(out):
         hdr_btn is not None and hdr_btn.orange
         and abs(hdr_btn.top - 1200) <= 2 and abs(hdr_btn.bottom - 1316) <= 2)
 
+    # 21:9 带鱼屏左右各 440 px 纯黑黑边（像素值 0）时，有效画面区仍触发 HDR 归一化且黑边保持为 0
+    pillarboxed = hdr.copy()
+    pillarboxed[:, :440] = 0
+    pillarboxed[:, -440:] = 0
+    pillarboxed_mapped = normalize_hdr_frame(pillarboxed)
+    pillarboxed_btn = find_button(pillarboxed)
+    out["21:9 左右纯黑黑边的未映射 HDR 帧仍触发归一化并恢复橙边按钮"] = (
+        pillarboxed_mapped is not pillarboxed
+        and int(pillarboxed_mapped[1250, 1950, 0]) >= 250
+        and int(pillarboxed_mapped[720, 100].max()) == 0
+        and normalize_hdr_frame(pillarboxed_mapped) is pillarboxed_mapped
+        and pillarboxed_btn is not None and pillarboxed_btn.orange
+        and abs(pillarboxed_btn.top - 1200) <= 2 and abs(pillarboxed_btn.bottom - 1316) <= 2)
+
     detector = PackScreenDetector(Mock())
     ocr_map = {
         "open-button": "",
