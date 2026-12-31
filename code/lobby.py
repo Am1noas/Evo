@@ -234,14 +234,20 @@ class LobbyWatcher:
     def _read(self, frame, rois):
         """先用官方区域读，读不出总分再用校准过的区域；玩家自己保存的校准反过来。"""
         orders = (None,) if not rois else (rois, None) if self.user_regions else (None, rois)
-        first = None
+        results = []
         for regions in orders:
             r = self.reader.read(frame) if regions is None else self.reader.read(frame, field_rois=regions)
             if r["score"] is not None:
                 self.calibrated |= regions is not None
                 return r
-            first = first or r
-        return first
+            results.append(r)
+        # 无总分时按段位完整度择优保留 仅在缺名时跨候选补全玩家名
+        best = max(results, key=lambda item: (item.get("tier") is not None) + (item.get("progress") is not None))
+        if not best.get("name"):
+            name = next((item.get("name") for item in results if item.get("name")), None)
+            if name:
+                return {**best, "name": name}
+        return best
 
     def update(self, screen, frame, now, field_rois=None):
         if screen != "lobby":
