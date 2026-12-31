@@ -2133,6 +2133,8 @@ def backlog_checks(tmp):
         for seconds in (0.3, 3.5):
             clock[0] += seconds
             m.update("summary", im)
+        # 结算落盘完成后再推进后台转封装 避免单帧大厅断言与刚启动的转封装线程竞态
+        m.notify_settlement_done()
         for w in m.workers:
             w.join(5)
         return im, video
