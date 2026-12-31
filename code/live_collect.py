@@ -204,6 +204,27 @@ def same_match(a, b, min_fields=4, split_kda=False):
     return len(both) >= min_fields and all(a[k] == b[k] for k in both)
 
 
+_SAME_ROUND_ANCHORS = ("placement", "survival_time", "kda")
+
+
+def _same_round_duplicate(prev, cur, min_fields=4):
+    """同局已完整入库后的近似判重：过滤切页或退回大厅瞬间的残缺闪现帧与单字段 OCR 抖动。"""
+    if prev is None or cur is None:
+        return False
+    prev_filled = sum(v is not None for v in prev.values())
+    cur_filled = sum(v is not None for v in cur.values())
+    both = [k for k in prev if prev[k] is not None and cur.get(k) is not None]
+    diffs = sum(prev[k] != cur[k] for k in both)
+    if cur_filled < prev_filled:
+        # 共有已读字段多数冲突时视为漏检大厅后的极速新一局 不当作残缺闪现帧拦截
+        return diffs <= 1
+    if len(both) < min_fields:
+        return False
+    anchors = [k for k in _SAME_ROUND_ANCHORS if k in both]
+    anchor_matches = sum(prev[k] == cur[k] for k in anchors)
+    return anchor_matches * 2 > len(anchors) and diffs <= 1
+
+
 def save_png(path, frame):
     """存一张 PNG，返回存下了没有。
 
@@ -410,6 +431,11 @@ class SummaryWatcher:
                 EVO_LOGI("live_collect", f"回到了同一局的总结页，已读项相同且没有新开局，不重复保存")
                 return
             EVO_LOGI("live_collect", f"总结页数字相同，但上局已收尾且看到了新开局，另记一局")
+        # 此处有意为之 同局窗口内已完整入库后再次闪现的残缺帧或单字段抖动帧直接跳过 避免重复建局并提前收尾真实对局
+        if (self._same_round_recent(when) and not self.last_saved_partial
+                and _same_round_duplicate(self.last_saved, values)):
+            EVO_LOGI("live_collect", "同局总结页再次闪现（疑似单字段抖动或残缺帧），不重复保存")
+            return
         if note:
             problems = problems + [note]
         name = f"{self.saved + 1:02d}_{when:%H%M%S}.png"

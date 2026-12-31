@@ -40,6 +40,7 @@ from _bootstrap import evo_log_list
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
 import app_settings
+import highlights
 import match_recording
 import obs_control
 import panel_app
@@ -1206,6 +1207,50 @@ def split_file_checks(tmp):
     out["concat_remux(faststart=False)：跳过 -movflags +faststart 参数"] = (
         fs_mp4 is not None and fs_dur == 30.0 and len(fs_args) == 1
         and "-movflags" not in fs_args[0] and "+faststart" not in fs_args[0]
+    )
+
+    # 3b. 拆步 stop_recording() + 高光母片 finish(highlights)：复用停录结果并透传 faststart=False 到 concat_remux
+    hl_dir = tmp / "OBS 自动分割" / "highlights_split"
+    hl_dir.mkdir(parents=True)
+    hl_seg1 = hl_dir / "2026-12-30 20-40-00_seg1.mkv"
+    hl_seg2 = hl_dir / "2026-12-30 20-50-00_seg2.mkv"
+    hl_args = []
+    obs_hl = FakeObs(output=hl_seg2)
+    obs_hl.start()
+    try:
+        rec_hl = obs_control.ObsRecording(
+            "ffmpeg.exe", recorder.Options(), evo_dir,
+            settings={"recording_obs": {"port": obs_hl.port, "password": PASSWORD}},
+        )
+        rec_hl.STATUS_SECONDS = 0
+        rec_hl.start()
+        time.sleep(0.02)
+        hl_seg1.write_bytes(b"hl-seg-1")
+        time.sleep(0.02)
+        hl_seg2.write_bytes(b"hl-seg-2")
+        obs_hl.file_changed(hl_seg2)
+        time.sleep(0.1)
+        rec_hl.poll()
+        stopped_raw, stopped_at = rec_hl.stop_recording()
+        with (mock.patch.object(recorder, "run_ffmpeg", make_fake_ffmpeg(hl_args)),
+              mock.patch.object(recorder, "mp4_duration", return_value=300.0),
+              mock.patch.object(recorder, "black_video", return_value=None),
+              mock.patch.object(recorder, "make_thumbnail")):
+            hl_mp4 = rec_hl.finish({highlights.MODE_KEY: "highlights"})
+    finally:
+        obs_hl.close()
+    hl_meta = (
+        json.loads(hl_mp4.with_suffix(".json").read_text(encoding="utf-8"))
+        if hl_mp4 and hl_mp4.with_suffix(".json").exists() else {}
+    )
+    hl_args0 = hl_args[0] if hl_args else []
+    out["拆步 stop_recording() + 高光母片多分段 finish()：复用停录结果并透传 faststart=False 给 concat_remux"] = (
+        stopped_raw == hl_seg2 and stopped_at is not None
+        and hl_mp4 is not None and hl_mp4.exists()
+        and len(hl_args) == 1 and "concat" in hl_args0
+        and "-movflags" not in hl_args0 and "+faststart" not in hl_args0
+        and hl_meta.get("parts") == 2
+        and not hl_seg1.exists() and not hl_seg2.exists()
     )
 
     # 4. 拼接失败：保留所有源分段，清理临时 list 与 .part，记录错误日志
