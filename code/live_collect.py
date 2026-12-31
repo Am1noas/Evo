@@ -224,14 +224,15 @@ def _same_round_duplicate(prev, cur, min_fields=4):
         return False
     prev_filled = sum(v is not None for v in prev.values())
     cur_filled = sum(v is not None for v in cur.values())
-    if cur_filled < prev_filled:
-        return True
     both = [k for k in prev if prev[k] is not None and cur.get(k) is not None]
+    diffs = sum(prev[k] != cur[k] for k in both)
+    if cur_filled < prev_filled:
+        # 共有已读字段多数冲突时视为漏检大厅后的极速新一局 不当作残缺闪现帧拦截
+        return diffs <= 1
     if len(both) < min_fields:
         return False
     anchors = [k for k in _SAME_ROUND_ANCHORS if k in both]
     anchor_matches = sum(prev[k] == cur[k] for k in anchors)
-    diffs = sum(prev[k] != cur[k] for k in both)
     return anchor_matches * 2 > len(anchors) and diffs <= 1
 
 

@@ -185,6 +185,36 @@ class SummarySameRoundDedupTests(unittest.TestCase):
         self.assertNotEqual(second_id, first_id)
         self.assertEqual(by_id[second_id]["damage"], 22)
 
+    def test_fast_new_match_with_missing_field_and_conflicting_stats_is_not_dropped(self):
+        """漏检大厅/开局横幅时，同窗口内少读出字段但核心数据明显不同的极速新一局应放行入库。"""
+        next_match = _summary_results(
+            placement=2,
+            squad_kills=7,
+            kda=(4, 2, 5),
+            damage=1350,
+            survival_time="01:45",
+            revives=None,
+            respawns=0,
+        )
+        with mock.patch("live_collect._shot", return_value=True):
+            self.watcher._record(_summary_results(damage=208), [], self.frame, self.t0)
+            first_id = self.post.match_id
+            self.watcher._record(
+                next_match,
+                ["急救：没读到（OCR 原文：无）"],
+                self.frame,
+                self.t0 + timedelta(seconds=60),
+            )
+
+        rows = storage.all_matches(self.conn)
+        self.assertEqual(len(rows), 2, self.logs)
+        by_id = {r["match_id"]: r for r in rows}
+        self.assertEqual(by_id[first_id]["damage"], 208)
+        second_id = self.post.match_id
+        self.assertNotEqual(second_id, first_id)
+        self.assertEqual(by_id[second_id]["placement"], 2)
+        self.assertEqual(by_id[second_id]["damage"], 1350)
+
 
 def main() -> bool:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(SummarySameRoundDedupTests)
