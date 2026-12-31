@@ -132,6 +132,16 @@ def test_delete_player_name_thorough_and_cloud_sync():
         conn.execute("INSERT INTO weapon_holds (match_id, weapon, start_s, end_s) VALUES (?, 'r301', 0, 120)", (m2,))
         conn.execute("INSERT INTO weapon_holds (match_id, weapon, start_s, end_s) VALUES (?, 'flatline', 0, 90)", (m1,))
         conn.execute("INSERT INTO readings (match_id, field, source, value) VALUES (?, 'kills', '总结页', '1')", (m2,))
+        conn.execute(
+            "INSERT INTO season_stats (player_name, season, kind, season_name, games, read_at, status, account_id) "
+            "VALUES ('WrongHero', 28, 'all', '测试赛季', 10, '2026-12-01 21:00:00', 'saved', ?)",
+            (acct_id,),
+        )
+        conn.execute(
+            "INSERT INTO pack_batches (recorded_at, player_name, account_id, quantity, pack_type, status, source) "
+            "VALUES ('2026-12-01 21:05:00', 'WrongHero', ?, 5, 'normal', 'confirmed', 'manual')",
+            (acct_id,),
+        )
         conn.commit()
 
         sent = _snapshot_sent(conn, db)
@@ -153,6 +163,10 @@ def test_delete_player_name_thorough_and_cloud_sync():
         assert lobby_names == ["MainHero"]
         pn_keys = {r[0] for r in conn.execute("SELECT name_key FROM player_names WHERE account_id = ?", (acct_id,))}
         assert pn_keys == {"MainHero"}
+        season_names = [r[0] for r in conn.execute("SELECT player_name FROM season_stats WHERE account_id = ?", (acct_id,))]
+        assert season_names == ["MainHero"]
+        pack_names = [r[0] for r in conn.execute("SELECT player_name FROM pack_batches WHERE account_id = ?", (acct_id,))]
+        assert pack_names == ["MainHero"]
 
         acc_payload = cloud_sync.accounts_payload(conn)
         all_keys = {k for a in acc_payload["accounts"] for k in a["keys"]}
@@ -223,6 +237,7 @@ def test_boundary_single_name_cross_account_and_panel_routes():
         body = resp_del.get_data(as_text=True)
         assert "已删除游戏昵称 HeroTypo" in body
         assert "小程序" in body
+        assert ".bak-name-" in body
         assert not shot_file.exists()
 
         # 删除后 acct_a 仅剩 1 个昵称，再次删除应被拒绝且页面不再展示按钮

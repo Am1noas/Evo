@@ -222,8 +222,10 @@ def delete_player_name():
         )
         also = f"、{counts['lobby']} 次大厅段位" if counts["lobby"] else ""
         shot_note = "和相关截图" if shots else ""
+        backup = res.get("backup")
+        backup_note = f"。删除前的数据备份在 {backup.name}" if backup else ""
         flash(
-            f"已删除游戏昵称 {display_label}（含 {counts['matches']} 局对局{also}{shot_note}），下次同步时小程序也会更新",
+            f"已删除游戏昵称 {display_label}（含 {counts['matches']} 局对局{also}{shot_note}），下次同步时小程序也会更新{backup_note}",
             "ok",
         )
     return redirect(url_for("account.page"))

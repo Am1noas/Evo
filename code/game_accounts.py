@@ -1086,6 +1086,26 @@ def remove_player_name(conn, account_id, name_key, *, absorb_into=None, db_path=
                 (account_id, target_key),
             )
             conn.execute("DELETE FROM player_names WHERE account_id = ? AND name_key = ?", (account_id, target_key))
+            fallback_row = conn.execute(
+                "SELECT player_name FROM matches WHERE account_id = ? AND player_name IS NOT NULL "
+                "ORDER BY ended_at DESC, match_id DESC LIMIT 1",
+                (account_id,),
+            ).fetchone()
+            fallback_name = fallback_row[0] if fallback_row else None
+            if not fallback_name:
+                pn_row = conn.execute(
+                    "SELECT name_key FROM player_names WHERE account_id = ? ORDER BY rowid LIMIT 1",
+                    (account_id,),
+                ).fetchone()
+                fallback_name = pn_row[0] if pn_row else None
+            if fallback_name:
+                # 赛季统计与开箱流水属整号资产 改写为同账号剩余主昵称以清除残留错名
+                for table in ("season_stats", "pack_batches"):
+                    conn.execute(
+                        f"UPDATE {table} SET player_name = ? WHERE account_id = ? "
+                        "AND player_name IS NOT NULL AND name_key(player_name) = ?",
+                        (fallback_name, account_id, target_key),
+                    )
             counts["matches"] = len(matches)
             counts["lobby"] = cur_l.rowcount
 
