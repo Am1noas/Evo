@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 
 import recorder
+from evo_log import EVO_LOGI
 
 STRATEGY_KEY = "recording_strategy"  # 录制策略："evo"（默认，Evo 自己用 ffmpeg 录）/ "obs"
 STRATEGIES = ("evo", "obs")
@@ -73,7 +74,7 @@ def same_source(path, original):
         return False
 
 
-def remux(ffmpeg, source, out, log, extra=(), *, original=None):
+def remux(ffmpeg, source, out, extra=(), *, original=None):
     """正常停录与崩溃补拼共用。只换封装，成片能读出时长后才在同目录改名。"""
     part = out.with_name(f".evo-{uuid.uuid4().hex}.part")
     queued = time.monotonic()
@@ -86,7 +87,7 @@ def remux(ffmpeg, source, out, log, extra=(), *, original=None):
             code, err = recorder.run_ffmpeg(ffmpeg, [
                 "-n", "-loglevel", "error", "-i", str(source), "-map", "0:v", "-map", "0:a?",
                 "-c", "copy", *extra, "-movflags", "+faststart", "-f", "mp4", str(part)], timeout=1800)
-            log(f"录像：转 MP4 排队 {start - queued:.2f} 秒，处理 {time.monotonic() - start:.2f} 秒（{source.name}）")
+            EVO_LOGI("obs_control", f"录像：转 MP4 排队 {start - queued:.2f} 秒，处理 {time.monotonic() - start:.2f} 秒（{source.name}）")
             if code != 0:
                 raise ValueError(((err or "").strip().splitlines() or [code])[-1])
             duration = recorder.mp4_duration(part)
@@ -102,11 +103,11 @@ def remux(ffmpeg, source, out, log, extra=(), *, original=None):
             part.rename(out)
             return out, round(duration, 2)
     except (OSError, ValueError) as e:
-        log(f"录像：OBS 录的文件转不成 MP4（{e}），原文件留在 {source}")
+        EVO_LOGI("obs_control", f"录像：OBS 录的文件转不成 MP4（{e}），原文件留在 {source}")
         try:
             part.unlink(missing_ok=True)
         except OSError as cleanup:
-            log(f"录像：转封装临时文件清理失败（{cleanup}）")
+            EVO_LOGI("obs_control", f"录像：转封装临时文件清理失败（{cleanup}）")
         return None, 0
 
 
@@ -148,13 +149,6 @@ def saved_conf(settings):
     return {"port": port, "password": str(conf.get("password") or "")}
 
 
-def _log():
-    """写进 Evo 的运行记录（托盘程序的 logger）。"""
-    import logging
-
-    return logging.getLogger("evo").info
-
-
 def _looks_like_obs(exe):
     """记下的 exe 像不像 OBS（2026-12-06）：文件名是 obs64.exe / obs32.exe，而且 OBS 文件夹里找得到
     obs-plugins 或 data（安装版、便携版都有这两个）。
@@ -174,7 +168,7 @@ def _looks_like_obs(exe):
         return False
 
 
-def saved_exe(settings, log=None):
+def saved_exe(settings):
     """"从 OBS 读取"时记下的 OBS（obs64.exe）在哪：便携版不在注册表里，要靠它打开 OBS。
     没记过、文件没了、不像 OBS（见 _looks_like_obs）返回 None，并记一行日志。"""
     conf = (settings or {}).get(CONF_KEY)
@@ -188,7 +182,7 @@ def saved_exe(settings, log=None):
     except (OSError, ValueError):
         return None
     if not _looks_like_obs(exe):
-        (log or _log())(f"设置里记的 OBS（{exe}）不像 OBS，不打开它；按安装位置找")
+        EVO_LOGI("obs_control", f"设置里记的 OBS（{exe}）不像 OBS，不打开它；按安装位置找")
         return None
     return exe
 
@@ -316,7 +310,7 @@ def launch(exe):
     不是靠 OBS 文件夹里的 portable_mode.txt；不加的话 OBS 会去用 %APPDATA% 里的设置）。打开了返回 True。"""
     flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.NORMAL_PRIORITY_CLASS
     if not _looks_like_obs(exe):  # 设置里记下的位置来自数据文件夹，不像 OBS 就不打开（2026-12-06）
-        _log()(f"要打开的 OBS（{exe}）不像 OBS，不打开")
+        EVO_LOGI("obs_control", f"要打开的 OBS（{exe}）不像 OBS，不打开")
         return False
     args = [str(exe), "--minimize-to-tray"] + (["--portable"] if portable_root(exe) else [])
     try:
@@ -641,8 +635,8 @@ class ObsRecording:
     # Evo 等了 15 秒报"超时"，OBS 的日志里那时正好在改设置）
     NOT_STARTED = "OBS 没有开始录：OBS 的设置窗口开着时开始不了，关掉它就好"
 
-    def __init__(self, ffmpeg, options, out_dir, log=print, rules=None, settings=None, connector=None, clock=time.time):
-        self.ffmpeg, self.options, self.out_dir, self.log = ffmpeg, options, Path(out_dir).resolve(), log
+    def __init__(self, ffmpeg, options, out_dir, rules=None, settings=None, connector=None, clock=time.time):
+        self.ffmpeg, self.options, self.out_dir = ffmpeg, options, Path(out_dir).resolve()
         self.rules = rules
         self.conf = saved_conf(settings)
         self.connector = connector or connect
@@ -692,7 +686,7 @@ class ObsRecording:
         self.size = (video.get("outputWidth"), video.get("outputHeight"))
         fps = (video.get("fpsNumerator") or 0) / (video.get("fpsDenominator") or 1)
         self._next_status = time.monotonic() + self.STATUS_SECONDS
-        self.log(self.start_text(fps))
+        EVO_LOGI("obs_control", self.start_text(fps))
 
     def start_text(self, fps):
         """开始录时日志里那一行（内置 OBS 换成写自己的画质）。"""
@@ -734,7 +728,7 @@ class ObsRecording:
         if not active:
             self.lost = True
             self.lost_path = self._stopped_path()
-            self.log(f"录像：OBS 不录了（{why}），这一局后面的录不到" + ("，录到的那段照常存" if self.lost_path else ""))
+            EVO_LOGI("obs_control", f"录像：OBS 不录了（{why}），这一局后面的录不到" + ("，录到的那段照常存" if self.lost_path else ""))
 
     def _stopped_path(self):
         """OBS 自己停下（玩家在 OBS 里停了、关了 OBS）时它录好的文件：停下的事件里带着。连着的话最多再等 2 秒。"""
@@ -767,7 +761,7 @@ class ObsRecording:
             if not path and early and early.get("outputPath"):  # 刚在 OBS 里被停了、还没轮到问：照常收那段
                 self.lost, path = True, early["outputPath"]
             else:
-                self.log(f"录像：让 OBS 停下时出错（{e}）")
+                EVO_LOGI("obs_control", f"录像：让 OBS 停下时出错（{e}）")
         finally:
             client.close()
         return Path(path) if path else None
@@ -874,23 +868,23 @@ class ObsRecording:
         ended = datetime.now()
         source = self._resolve_output(raw)
         if source is None or not source.is_file():
-            self.log("录像：OBS 没有交出录好的文件" + (f"（{raw}）" if raw else ""))
+            EVO_LOGI("obs_control", "录像：OBS 没有交出录好的文件" + (f"（{raw}）" if raw else ""))
             return None
         if source != raw:
-            self.log(f"录像：原位置找不到文件，已从相邻位置找回 {source}")
+            EVO_LOGI("obs_control", f"录像：原位置找不到文件，已从相邻位置找回 {source}")
         original = source.stat()
         if original.st_size == 0:  # 刚开始录 OBS 就没了（它每隔几秒才往文件里写一次）：什么都没录到，空文件删掉
             removed, e = unlink_with_retry(source, attempts=1, original=original)
             if not removed:
-                self.log(f"录像：OBS 那边的空文件删不掉（{e.strerror or e}），还在 {source}")
-            self.log("录像：OBS 什么都没录到（刚开始录就停了）")
+                EVO_LOGI("obs_control", f"录像：OBS 那边的空文件删不掉（{e.strerror or e}），还在 {source}")
+            EVO_LOGI("obs_control", "录像：OBS 什么都没录到（刚开始录就停了）")
             return None
         info = info or {}
         label = "_".join(recorder.safe_name(info[k]) for k in ("mode", "legend") if info.get(k))
         folder = self.out_dir / self.started.strftime("%Y-%m")
         folder.mkdir(parents=True, exist_ok=True)
         out = folder / f"{self.started:%Y-%m-%d_%H%M%S}{'_' + label if label else ''}.mp4"
-        out, duration = remux(self.ffmpeg, source, out, self.log, self.remux_extra(), original=original)
+        out, duration = remux(self.ffmpeg, source, out, self.remux_extra(), original=original)
         if out is None:
             return None
         size_mb = out.stat().st_size / 2 ** 20
@@ -915,22 +909,22 @@ class ObsRecording:
             black = recorder.black_video(self.ffmpeg, out, meta["duration"])
         except Exception as e:  # 兜底：看不出来就不标，录像照常存
             black = None
-            self.log(f"录像：看录像是不是全黑时出错（{type(e).__name__}: {e}），不影响录像")
+            EVO_LOGI("obs_control", f"录像：看录像是不是全黑时出错（{type(e).__name__}: {e}），不影响录像")
         if black and black["black"]:
             meta["black"] = True
         recorder.make_thumbnail(self.ffmpeg, out, recorder.thumbnail_time(meta["events"], meta["duration"]))
         recorder.write_sidecar(out, meta)
         self._remove_source(source, original)
         early = f"，OBS 中途被停了，只有前 {meta['duration']:.0f} 秒" if self.lost else ""
-        self.log(f"录像：存好了 {out}（{self.LABEL} 录的，原样转成 MP4，{size_mb:.0f} MB，{len(meta['events'])} 个事件{early}）")
+        EVO_LOGI("obs_control", f"录像：存好了 {out}（{self.LABEL} 录的，原样转成 MP4，{size_mb:.0f} MB，{len(meta['events'])} 个事件{early}）")
         if meta.get("black"):
-            self.log(f"录像：这一局录出来整段是黑的（抽了 {black['frames']} 帧都是黑的，声音不受影响）。{self.black_hint()}")
+            EVO_LOGI("obs_control", f"录像：这一局录出来整段是黑的（抽了 {black['frames']} 帧都是黑的，声音不受影响）。{self.black_hint()}")
         return out
 
     def _remove_source(self, source, original):
         removed, err = unlink_with_retry(source, original=original)
         if not removed:
-            self.log(f"录像：OBS 那边的原文件删不掉（{err.strerror or err}），还在 {source}")
+            EVO_LOGI("obs_control", f"录像：OBS 那边的原文件删不掉（{err.strerror or err}），还在 {source}")
             self._on_source_unlink_failed(source, original, err)
 
     def _on_source_unlink_failed(self, source, original, err):
@@ -949,6 +943,6 @@ class ObsRecording:
             try:
                 original = source.stat()
             except OSError as e:
-                self.log(f"录像：无法核对要丢弃的原文件（{e}），跳过删除")
+                EVO_LOGI("obs_control", f"录像：无法核对要丢弃的原文件（{e}），跳过删除")
                 return
             self._remove_source(source, original)
