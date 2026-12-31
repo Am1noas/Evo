@@ -51,6 +51,7 @@ from datetime import datetime, timedelta
 import threading
 
 import game_accounts
+from evo_log import EVO_LOGI
 import modes
 import ranks
 import seasons
@@ -171,19 +172,19 @@ def _owner_keys(rows, name=None, account_id=None, *, unique_owners=None, sole_ac
     return keys or [(None, None, False)]
 
 
-def calibrate(conn, reading, log=print):
+def calibrate(conn, reading):
     """刚记下大厅读数后先删误读 再核对 RP 最后补该账号缺段位的局"""
     unique_owners, sole_account = _owner_index((), conn)
     acct = _row_account(reading) or (unique_owners.get(storage.name_match_key(reading["player_name"]))
                                      if reading["player_name"] else sole_account)
     for line in drop_misreads(conn, reading["player_name"], account_id=acct):
-        log(f"           {line}")
-    _check_rp(conn, reading, log)
+        EVO_LOGI("calibration", f"           {line}")
+    _check_rp(conn, reading)
     for _, _, line in fill_ranks(conn, reading["player_name"], account_id=acct):
-        log(f"           {line}")
+        EVO_LOGI("calibration", f"           {line}")
 
 
-def _check_rp(conn, reading, log):
+def _check_rp(conn, reading):
     name = reading["player_name"]
     unique_owners, sole_account = _owner_index((), conn)
     acct = _row_account(reading) or (unique_owners.get(storage.name_match_key(name)) if name else sole_account)
@@ -209,14 +210,14 @@ def _check_rp(conn, reading, log):
         (*games_before(), *offsets, *deleted_markers),
         key=lambda m: (m["ended_at"], m["match_id"]),
     )
-    _fill_last_rank(conn, reading, before_with_deleted, previous, log)
+    _fill_last_rank(conn, reading, before_with_deleted, previous)
     for line in fix_rps(conn, name, account_id=acct):
-        log(f"           {line}")
+        EVO_LOGI("calibration", f"           {line}")
     if reading["score"] is None:
         return
     games = games_before()  # 上面可能补了、改了 RP
     if not previous:
-        log(f"           大厅校准：这是第一次读到大厅的段位（总分 {reading['score']}），以后从这里开始对账")
+        EVO_LOGI("calibration", f"           大厅校准：这是第一次读到大厅的段位（总分 {reading['score']}），以后从这里开始对账")
         return
     prev = previous[-1]
     window_games = sorted(
@@ -227,11 +228,11 @@ def _check_rp(conn, reading, log):
     diff = reading["score"] - prev["score"]
     head = f"           大厅校准：上次大厅总分 {prev['score']}，这次 {reading['score']}（{diff:+d}）"
     if seasons.of(prev["read_at"]) != seasons.of(reading["read_at"]):
-        log(f"{head}，中间换了赛季（段位重置），不核对")
+        EVO_LOGI("calibration", f"{head}，中间换了赛季（段位重置），不核对")
         return
     if not ranked:
         if diff:
-            log(f"{head}，但中间没有记下排位局（可能 Evo 没开的时候打过）：战绩页显示校准分数 {diff:+d}")
+            EVO_LOGI("calibration", f"{head}，但中间没有记下排位局（可能 Evo 没开的时候打过）：战绩页显示校准分数 {diff:+d}")
         return
     ids = "、".join(str(m["match_id"]) for m in ranked)
     rest = diff - known
@@ -245,16 +246,16 @@ def _check_rp(conn, reading, log):
         )
         if got is not None:
             m, rp = got
-            if _write_calibrated_rp(conn, m, rp, reading["read_at"], log=log) is not None:
-                log(f"{head}，编号 {m['match_id']} 没有 RP，用差值补上 {rp:+d}")
+            if _write_calibrated_rp(conn, m, rp, reading["read_at"]) is not None:
+                EVO_LOGI("calibration", f"{head}，编号 {m['match_id']} 没有 RP，用差值补上 {rp:+d}")
                 return
     sums = f"中间 {len(ranked)} 局（编号 {ids}）RP 加起来 {known:+d}" + \
         (f"，其中 {len(missing)} 局没读到 RP" if missing else "")
     if not rest:
-        log(f"{head}，{sums}，对上了")
+        EVO_LOGI("calibration", f"{head}，{sums}，对上了")
         return
     why = f"；跨了大段（{prev['rank_tier']} → {reading['rank_tier']}，可能有升段奖励或降段保护）" if cross else ""
-    log(f"{head}，{sums}{why}，对不上：战绩页显示校准分数 {rest:+d}，不标待确认")
+    EVO_LOGI("calibration", f"{head}，{sums}{why}，对不上：战绩页显示校准分数 {rest:+d}，不标待确认")
 
 
 def _window(between):
@@ -366,7 +367,7 @@ def clear_old_flags(conn):
     return len(rows)
 
 
-def _fill_last_rank(conn, reading, games, previous, log):
+def _fill_last_rank(conn, reading, games, previous):
     """大厅之前最近的那一局没有段位：它结束后的段位就是这次读到的（中间没有别的局）。"""
     if not games or reading["rank_tier"] is None:
         return
@@ -376,15 +377,15 @@ def _fill_last_rank(conn, reading, games, previous, log):
     if previous and previous[-1]["read_at"] >= last["ended_at"]:
         return  # 这一局之后已经回过大厅了，那次才是它结束后的段位
     if seasons.of(last["ended_at"]) != seasons.of(reading["read_at"]):
-        log(f"           编号 {last['match_id']} 没有段位：是上个赛季的局，不补这个赛季读到的段位")
+        EVO_LOGI("calibration", f"           编号 {last['match_id']} 没有段位：是上个赛季的局，不补这个赛季读到的段位")
         return
     if datetime.strptime(reading["read_at"], STAMP) - datetime.strptime(last["ended_at"], STAMP) > FILL_WITHIN:
-        log(f"           编号 {last['match_id']} 没有段位：结束一小时以后才回到大厅（中间可能换了赛季），不补")
+        EVO_LOGI("calibration", f"           编号 {last['match_id']} 没有段位：结束一小时以后才回到大厅（中间可能换了赛季），不补")
         return
     fields = {k: reading[k] for k in RANK_FIELDS}
     storage.update_match(conn, last["match_id"], fields)
     storage.save_readings(conn, last["match_id"], SOURCE_LOBBY, fields, reading["read_at"])
-    log(f"           编号 {last['match_id']} 没有段位：补上这次大厅读到的 "
+    EVO_LOGI("calibration", f"           编号 {last['match_id']} 没有段位：补上这次大厅读到的 "
         f"{ranks.rank_name(reading['rank_tier'], reading['rank_division'])} {reading['rank_progress']}")
 
 
@@ -501,7 +502,7 @@ def drop_misreads(conn, name=None, *, account_id=None):
 
 # ---------- 按最近的参照点补 RP、补段位（规则见文件开头） ----------
 
-def _write_calibrated_rp(conn, match, rp, read_at, log=lambda _: None):
+def _write_calibrated_rp(conn, match, rp, read_at):
     """安全落库大厅校准推算出的 RP 写入前重查最新行并尊重手动编辑"""
     if _is_offset(match):
         return None
@@ -517,7 +518,7 @@ def _write_calibrated_rp(conn, match, rp, read_at, log=lambda _: None):
     if edited:  # 用户已确认过的局只补 RP
         update_unedited(conn, row["match_id"], {"rp_delta": rp, "rp_source": SOURCE_LOBBY})
     else:
-        settle(conn, row["match_id"], log=log)
+        settle(conn, row["match_id"])
     return row
 
 
