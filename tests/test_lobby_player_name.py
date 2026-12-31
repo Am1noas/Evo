@@ -25,8 +25,7 @@ import storage
 class PlayerNameAuthorityTests(unittest.TestCase):
     def setUp(self):
         self.conn = storage.connect(":memory:")
-        self.logs = []
-        self.post = PostMatch(self.conn, log=self.logs.append)
+        self.post = PostMatch(self.conn)
         self.t0 = datetime(2026, 12, 20, 20, 0, 0)
 
     def tearDown(self):
@@ -79,8 +78,7 @@ class PlayerNameAuthorityTests(unittest.TestCase):
 class LobbyNameDecoupleTests(unittest.TestCase):
     def setUp(self):
         self.conn = storage.connect(":memory:")
-        self.logs = []
-        self.post = PostMatch(self.conn, log=self.logs.append)
+        self.post = PostMatch(self.conn)
         self.t0 = datetime(2026, 12, 20, 21, 0, 0)
 
     def tearDown(self):
@@ -95,7 +93,7 @@ class LobbyNameDecoupleTests(unittest.TestCase):
             cfg={"give_up_blank_reads": 2, "max_reads": 6, "language": "zh-CN"},
             read=lambda _frame, **_kw: dict(blank_with_name),
         )
-        watcher = lobby.LobbyWatcher(reader, self.post, self.conn, self.logs.append)
+        watcher = lobby.LobbyWatcher(reader, self.post, self.conn)
 
         # 第 1 帧仅缓存 未达到 2 帧防抖不上报
         watcher.update("lobby", "frame", self.t0)
@@ -116,7 +114,7 @@ class LobbyNameDecoupleTests(unittest.TestCase):
             cfg={"give_up_blank_reads": 2, "max_reads": 6, "language": "zh-CN"},
             read=lambda _frame, **_kw: next(readings),
         )
-        watcher = lobby.LobbyWatcher(reader, self.post, self.conn, self.logs.append)
+        watcher = lobby.LobbyWatcher(reader, self.post, self.conn)
 
         watcher.update("lobby", "frame", self.t0)
         watcher.update("lobby", "frame", self.t0 + timedelta(seconds=1))
@@ -140,7 +138,7 @@ class LobbyNameDecoupleTests(unittest.TestCase):
             cfg={"give_up_blank_reads": 2, "max_reads": 4, "language": "zh-CN"},
             read=lambda _frame, **_kw: dict(partial),
         )
-        watcher = lobby.LobbyWatcher(reader, self.post, self.conn, self.logs.append)
+        watcher = lobby.LobbyWatcher(reader, self.post, self.conn)
 
         for i in range(4):
             watcher.update("lobby", "frame", self.t0 + timedelta(seconds=10 + i))
@@ -166,7 +164,7 @@ class LobbyNameDecoupleTests(unittest.TestCase):
             cfg={"give_up_blank_reads": 2, "max_reads": 6, "language": "zh-CN"},
             read=lambda _frame, **_kw: dict(good),
         )
-        watcher = lobby.LobbyWatcher(reader, self.post, self.conn, self.logs.append)
+        watcher = lobby.LobbyWatcher(reader, self.post, self.conn)
 
         with patch("lobby.storage.save_lobby") as save_lobby, patch("calibration.calibrate"):
             watcher.update("lobby", "frame", self.t0)

@@ -35,6 +35,7 @@ import wave
 from pathlib import Path
 from types import SimpleNamespace
 
+from _bootstrap import evo_log_list
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
 import app_settings
@@ -365,13 +366,13 @@ def portable_checks(tmp):
         fake = tmp / "别人的" / "obs64.exe"
         fake.parent.mkdir(parents=True)
         fake.write_bytes(b"")
-        notes, made = [], []
+        made = []
         obs_control.subprocess.Popen = lambda args, **kw: made.append(args)
+        notes = evo_log_list()
         out["设置里记下的 OBS 要像 OBS（obs64.exe / obs32.exe，旁边有 obs-plugins 或 data）：不像就不打开、记一行日志"] = (
             obs_control.saved_exe({"recording_obs": {"exe": str(exe)}}) == exe
             and obs_control.saved_exe({"recording_obs": {"exe": str(exe32)}}) == exe32
             and obs_control.saved_exe({"recording_obs": {"exe": str(fake)}}) is None
-            and obs_control.saved_exe({"recording_obs": {"exe": str(fake)}}, log=notes.append) is None
             and len(notes) == 1 and "不像 OBS" in notes[0]
             and obs_control.launch(fake) is False and made == [])
     finally:
@@ -424,10 +425,10 @@ def recording_checks(tmp, ffmpeg):
     settings = {"recording_obs": {"port": 0, "password": PASSWORD}}
     obs = FakeObs(output=source)
     obs.start()
-    logs = []
+    logs = evo_log_list()
     try:
         settings["recording_obs"]["port"] = obs.port
-        rec = obs_control.ObsRecording(ffmpeg, recorder.Options(), evo_dir, log=logs.append, settings=settings)
+        rec = obs_control.ObsRecording(ffmpeg, recorder.Options(), evo_dir, settings=settings)
         rec.start(1234)
         time.sleep(0.4)
         rec.mark("knocked")
@@ -457,10 +458,10 @@ def recording_checks(tmp, ffmpeg):
     source = make_obs_file(ffmpeg, obs_dir / "2026-11-29 20-10-00.mkv")
     obs = FakeObs(output=source)
     obs.start()
-    logs = []
+    logs = evo_log_list()
     try:
         settings["recording_obs"]["port"] = obs.port
-        rec = obs_control.ObsRecording(ffmpeg, recorder.Options(), evo_dir, log=logs.append, settings=settings)
+        rec = obs_control.ObsRecording(ffmpeg, recorder.Options(), evo_dir, settings=settings)
         rec.STATUS_SECONDS = 0
         rec.start(1234)
         time.sleep(1.1)  # 换一秒：和上一段的名字（按开始的时刻起）不撞
@@ -493,10 +494,10 @@ def recording_checks(tmp, ffmpeg):
     source = make_obs_file(ffmpeg, obs_dir / "2026-11-29 20-20-00.mkv", "color=c=black:s=640x360:r=30")
     obs = FakeObs(output=source)
     obs.start()
-    logs = []
+    logs = evo_log_list()
     try:
         settings["recording_obs"]["port"] = obs.port
-        rec = obs_control.ObsRecording(ffmpeg, recorder.Options(), evo_dir, log=logs.append, settings=settings)
+        rec = obs_control.ObsRecording(ffmpeg, recorder.Options(), evo_dir, settings=settings)
         rec.start(1234)
         time.sleep(1.1)  # 换一秒：名字不和上一段撞
         mp4 = rec.finish({"mode": "排位", "legend": "恶灵"})
@@ -512,12 +513,12 @@ def recording_checks(tmp, ffmpeg):
     source = make_obs_file(ffmpeg, obs_dir / "2026-11-29 20-30-00.mkv", "color=c=black:s=640x360:r=30")
     obs = FakeObs(output=source)
     obs.start()
-    logs = []
+    logs = evo_log_list()
     real_black = recorder.black_video
     recorder.black_video = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("想不到的错"))
     try:
         settings["recording_obs"]["port"] = obs.port
-        rec = obs_control.ObsRecording(ffmpeg, recorder.Options(), evo_dir, log=logs.append, settings=settings)
+        rec = obs_control.ObsRecording(ffmpeg, recorder.Options(), evo_dir, settings=settings)
         rec.start(1234)
         time.sleep(1.1)
         mp4 = rec.finish({"mode": "排位", "legend": "恶灵"})
@@ -539,10 +540,10 @@ def recording_checks(tmp, ffmpeg):
     replay_file.write_bytes(b"keep-replay")
     obs = FakeObs(output=raw_moved)
     obs.start()
-    logs = []
+    logs = evo_log_list()
     try:
         settings["recording_obs"]["port"] = obs.port
-        rec = obs_control.ObsRecording(ffmpeg, recorder.Options(), evo_dir, log=logs.append, settings=settings)
+        rec = obs_control.ObsRecording(ffmpeg, recorder.Options(), evo_dir, settings=settings)
         rec.start(1234)
         moved_file = make_obs_file(ffmpeg, moved_dir / "Apex Legends_2026-12-05 14-46-38.mkv")
         time.sleep(1.1)
@@ -561,10 +562,10 @@ def recording_checks(tmp, ffmpeg):
     stale_candidate = make_obs_file(ffmpeg, stale_dir / "Apex Legends_2026-12-05 14-47-38.mkv")
     obs = FakeObs(output=stale_raw)
     obs.start()
-    logs = []
+    logs = evo_log_list()
     try:
         settings["recording_obs"]["port"] = obs.port
-        rec = obs_control.ObsRecording(ffmpeg, recorder.Options(), evo_dir, log=logs.append, settings=settings)
+        rec = obs_control.ObsRecording(ffmpeg, recorder.Options(), evo_dir, settings=settings)
         rec.start(1234)
         now = time.time()
         os.utime(stale_candidate, (now, now))
@@ -581,10 +582,10 @@ def recording_checks(tmp, ffmpeg):
     copied_old = copied_dir / "Apex Legends_2026-12-05 14-48-38.mkv"
     obs = FakeObs(output=copied_raw)
     obs.start()
-    logs = []
+    logs = evo_log_list()
     try:
         settings["recording_obs"]["port"] = obs.port
-        rec = obs_control.ObsRecording(ffmpeg, recorder.Options(), evo_dir, log=logs.append, settings=settings)
+        rec = obs_control.ObsRecording(ffmpeg, recorder.Options(), evo_dir, settings=settings)
         rec.start(1234)
         old_source = make_obs_file(ffmpeg, obs_dir / "old_copy_source.mkv")
         old_ts = time.time() - 3600
@@ -605,7 +606,7 @@ def edge_checks(tmp):
     busy = FakeObs(recording=True)
     busy.start()
     try:
-        rec = obs_control.ObsRecording("ffmpeg.exe", recorder.Options(), tmp / "busy", log=lambda s: None,
+        rec = obs_control.ObsRecording("ffmpeg.exe", recorder.Options(), tmp / "busy",
                                        settings={"recording_obs": {"port": busy.port, "password": PASSWORD}})
         try:
             rec.start()
@@ -617,9 +618,9 @@ def edge_checks(tmp):
     out[f"OBS 已经在录（玩家自己开的）：不动它，这一局不录（{said}）"] = "已经在录" in said and "StartRecord" not in busy.requests
     empty = FakeObs(output=None)
     empty.start()
-    logs = []
+    logs = evo_log_list()
     try:
-        rec = obs_control.ObsRecording("ffmpeg.exe", recorder.Options(), tmp / "empty", log=logs.append,
+        rec = obs_control.ObsRecording("ffmpeg.exe", recorder.Options(), tmp / "empty",
                                        settings={"recording_obs": {"port": empty.port, "password": PASSWORD}})
         rec.start()
         path = rec.finish({})
@@ -631,7 +632,7 @@ def edge_checks(tmp):
         fake = FakeObs(start=mode)
         fake.start()
         try:
-            rec = obs_control.ObsRecording("ffmpeg.exe", recorder.Options(), tmp / mode, log=lambda s: None,
+            rec = obs_control.ObsRecording("ffmpeg.exe", recorder.Options(), tmp / mode,
                                            settings={"recording_obs": {"port": fake.port, "password": PASSWORD}})
             rec.START_SECONDS = 1
             began = time.monotonic()
@@ -649,9 +650,9 @@ def edge_checks(tmp):
         "失败" in said["fail"] and took["fail"] < 0.9)
     gone = FakeObs(output=None)
     gone.start()
-    logs = []
+    logs = evo_log_list()
     try:
-        rec = obs_control.ObsRecording("ffmpeg.exe", recorder.Options(), tmp / "gone", log=logs.append,
+        rec = obs_control.ObsRecording("ffmpeg.exe", recorder.Options(), tmp / "gone",
                                        settings={"recording_obs": {"port": gone.port, "password": PASSWORD}})
         rec.STATUS_SECONDS = 0
         rec.start()
@@ -669,7 +670,7 @@ def edge_checks(tmp):
     ranged = FakeObs(output=shooting)
     ranged.start()
     try:
-        rec = obs_control.ObsRecording("ffmpeg.exe", recorder.Options(), tmp / "range", log=lambda s: None,
+        rec = obs_control.ObsRecording("ffmpeg.exe", recorder.Options(), tmp / "range",
                                        settings={"recording_obs": {"port": ranged.port, "password": PASSWORD}})
         rec.start()
         rec.abort()
@@ -679,9 +680,9 @@ def edge_checks(tmp):
         "StopRecord" in ranged.requests and not shooting.exists())
     late = FakeObs(output=tmp / "OBS 录像" / "late.mp4")
     late.start()
-    logs = []
+    logs = evo_log_list()
     try:
-        rec = obs_control.ObsRecording("ffmpeg.exe", recorder.Options(), tmp / "late", log=logs.append,
+        rec = obs_control.ObsRecording("ffmpeg.exe", recorder.Options(), tmp / "late",
                                        settings={"recording_obs": {"port": late.port, "password": PASSWORD}})
         rec.start()
         late.player_stops()  # 一局快结束时在 OBS 里停了：还没轮到问（每 5 秒问一次），一局就结束了
@@ -708,7 +709,7 @@ def edge_checks(tmp):
     moved_path = game_dir / "Apex Legends_2026-12-05 14-46-38.mp4"
     replay_path = game_dir / "Apex Legends_Replay 2026-12-05 01-02-24.mp4"
     replay_path.write_bytes(b"replay")
-    rec = obs_control.ObsRecording("ffmpeg.exe", recorder.Options(), tmp / "plugin_out", log=lambda s: None, settings={})
+    rec = obs_control.ObsRecording("ffmpeg.exe", recorder.Options(), tmp / "plugin_out", settings={})
     rec._recording_requested_ts = time.time()
     rec.FIND_WAIT_SECONDS, rec.FIND_POLL_SECONDS = 1.0, 0.05
 
@@ -731,7 +732,7 @@ def edge_checks(tmp):
     ranged_moved = FakeObs(output=exact_source)
     ranged_moved.start()
     try:
-        rec_abort = obs_control.ObsRecording("ffmpeg.exe", recorder.Options(), tmp / "range_moved", log=lambda s: None,
+        rec_abort = obs_control.ObsRecording("ffmpeg.exe", recorder.Options(), tmp / "range_moved",
                                              settings={"recording_obs": {"port": ranged_moved.port, "password": PASSWORD}})
         rec_abort.start()
         rec_abort.abort()
@@ -746,7 +747,7 @@ def edge_checks(tmp):
     ranged_missing.start()
     try:
         rec_abort_missing = obs_control.ObsRecording(
-            "ffmpeg.exe", recorder.Options(), tmp / "range_moved_missing", log=lambda s: None,
+            "ffmpeg.exe", recorder.Options(), tmp / "range_moved_missing",
             settings={"recording_obs": {"port": ranged_missing.port, "password": PASSWORD}})
         rec_abort_missing.FIND_WAIT_SECONDS, rec_abort_missing.FIND_POLL_SECONDS = 0.2, 0.05
         rec_abort_missing.start()
@@ -764,7 +765,7 @@ def edge_checks(tmp):
     ranged_multi.start()
     try:
         rec_abort_multi = obs_control.ObsRecording(
-            "ffmpeg.exe", recorder.Options(), tmp / "range_moved_multi", log=lambda s: None,
+            "ffmpeg.exe", recorder.Options(), tmp / "range_moved_multi",
             settings={"recording_obs": {"port": ranged_multi.port, "password": PASSWORD}})
         rec_abort_multi.FIND_WAIT_SECONDS, rec_abort_multi.FIND_POLL_SECONDS = 0.2, 0.05
         rec_abort_multi.start()
@@ -921,7 +922,7 @@ class FakeRec:
     """假的录像（Evo 自己录的、OBS 录的都用它），记下是怎么建的。"""
     made = []
 
-    def __init__(self, ffmpeg, options, out_dir, log=print, rules=None, **extra):
+    def __init__(self, ffmpeg, options, out_dir, rules=None, **extra):
         self.kind, self.extra, self.events = extra.get("kind", "evo"), extra, []
         self.ffmpeg, self.out_dir = ffmpeg, out_dir
         FakeRec.made.append(self)
@@ -932,12 +933,12 @@ class FakeRec:
 
 def match_checks(tmp):
     out = {}
-    logs = []
+    logs = evo_log_list()
     tools = FakeObsTools(running=False)
     settings = {"recording_enabled": True, "recording_strategy": "obs"}
     FakeRec.made = []
     obs_rec = lambda *a, **k: FakeRec(*a, kind="obs", **k)  # noqa: E731
-    mr = match_recording.MatchRecorder(logs.append, settings=lambda: settings, data_dir=tmp, factory=FakeRec,
+    mr = match_recording.MatchRecorder(settings=lambda: settings, data_dir=tmp, factory=FakeRec,
                                        obs_factory=obs_rec, obs=tools, find_pid=lambda: None)
     launched_at_start = list(tools.launched)
     mr._start(SimpleNamespace(started=1, state="alive", saw_start=True))
@@ -951,19 +952,19 @@ def match_checks(tmp):
         and tools.asked and all(a is settings for a in tools.asked) and used is not None and used.kind == "obs" and used.extra.get("settings") is settings)
     tools2 = FakeObsTools(running=False)
     FakeRec.made = []
-    quiet = SimpleNamespace(warm_up=lambda log=print, **k: None, look_at_gpus=lambda log=print, **k: False,
+    quiet = SimpleNamespace(warm_up=lambda **k: None, look_at_gpus=lambda **k: False,
                             recover_leftovers=lambda *a, **k: [])  # 不真的去探内置 OBS、看显卡
-    mr2 = match_recording.MatchRecorder(lambda s: None, settings=lambda: {"recording_enabled": True}, data_dir=tmp,
+    mr2 = match_recording.MatchRecorder(settings=lambda: {"recording_enabled": True}, data_dir=tmp,
                                         factory=FakeRec, obs_factory=obs_rec, obs=tools2, find_pid=lambda: None, engine=quiet)
     mr2._start(SimpleNamespace(started=1, state="alive", saw_start=True))
     tools3 = FakeObsTools(running=False)
-    match_recording.MatchRecorder(lambda s: None, settings=lambda: {"recording_strategy": "obs"}, data_dir=tmp,
+    match_recording.MatchRecorder(settings=lambda: {"recording_strategy": "obs"}, data_dir=tmp,
                                   factory=FakeRec, obs_factory=obs_rec, obs=tools3, find_pid=lambda: None)
     out["录制策略 Evo（默认）：用 Evo 内置的录（不碰玩家的 OBS）；录像关着时也不帮着打开 OBS"] = (
         mr2.rec is not None and mr2.rec.kind == "evo" and tools2.launched == [] and tools3.launched == [])
     missing = FakeObsTools(running=False, exe=None)
-    said = []
-    m3 = match_recording.MatchRecorder(said.append, settings=lambda: settings, data_dir=tmp, factory=FakeRec,
+    said = evo_log_list()
+    m3 = match_recording.MatchRecorder(settings=lambda: settings, data_dir=tmp, factory=FakeRec,
                                        obs_factory=obs_rec, obs=missing, find_pid=lambda: None)
     m3._start(SimpleNamespace(started=1, state="alive", saw_start=True))
     m3._start(SimpleNamespace(started=2, state="alive", saw_start=True))

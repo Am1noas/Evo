@@ -5,7 +5,6 @@
 """
 
 import logging
-import os
 import re
 import sys
 import threading
@@ -47,12 +46,6 @@ def format_prefix(mono, created=None, level=logging.INFO, module="evo", *, wall=
             created = time.time()
         wall = format_wall(created)
     return f"[{float(mono):.3f} {wall}] [{level_letter(level)}|{module}]"
-
-
-def module_from_frame(frame):
-    """调用日志的文件模块名，和 logging 的 record.module 口径一致。"""
-    name = os.path.splitext(os.path.basename(frame.f_code.co_filename))[0]
-    return name if name and not name.startswith("<") else "evo"
 
 
 def log_meta(record):
@@ -113,7 +106,7 @@ class WindowLogHandler(logging.Handler):
             pass
 
 
-def _log_to(logger, level, module, message, args=(), *, mono=None, created=None):
+def _log_to(logger, level, module, message, args=(), *, mono=None, created=None, **kwargs):
     if not logger.isEnabledFor(level):
         return
     if level == logging.WARNING and isinstance(message, str):
@@ -122,52 +115,14 @@ def _log_to(logger, level, module, message, args=(), *, mono=None, created=None)
         mono = time.monotonic()
     if created is None:
         created = time.time()
-    logger.log(level, message, *args, extra={
-        "evo_module": str(module or "evo"), "evo_mono": mono, "evo_created": created,
-    })
+    extra = dict(kwargs.pop("extra", {}) or {})
+    extra.update({"evo_module": str(module or "evo"), "evo_mono": mono, "evo_created": created})
+    logger.log(level, message, *args, extra=extra, **kwargs)
 
 
-def emit_log(logger, msg, level=None, *, module="evo", mono=None, created=None):
-    """单点分级写入：带显式级别直写，否则自动识别行首 ⚠ 告警和 Traceback 错误。"""
-    text = str(msg)
-    if level is None:
-        if "Traceback (most recent call last):" in text:
-            level = logging.ERROR
-        elif _WARN_GLYPH.match(text) or any(_WARN_GLYPH.match(line) for line in text.splitlines()[1:]):
-            # 多行块内子行带告警标记时整块升档 WARN，保证按级别筛选不漏明细
-            level = logging.WARNING
-        else:
-            level = logging.INFO
-    _log_to(logger, level, module, msg, (), mono=mono, created=created)
-
-
-def make_log(logger):
-    """生成兼容普通单参 log(msg) 回调且支持显式级别路由的日志函数。"""
-    def emit(msg, level=None, *, module=None, mono=None, created=None):
-        if module is None:
-            module = module_from_frame(sys._getframe(1))
-        if mono is None or created is None:
-            now_mono, now_created = time.monotonic(), time.time()
-            mono = now_mono if mono is None else mono
-            created = now_created if created is None else created
-        emit_log(logger, msg, level, module=module, mono=mono, created=created)
-
-    emit._emit_level = emit
-    return emit
-
-
-def write_log(log, msg, level=None, *, mono=None, created=None, module=None):
-    """优先走带级别路由的日志入口，单测传入普通 list.append 时原样回退单参调用。"""
-    if hasattr(log, "_emit_level"):
-        if module is None:
-            module = module_from_frame(sys._getframe(1))
-        if mono is None or created is None:
-            now_mono, now_created = time.monotonic(), time.time()
-            mono = now_mono if mono is None else mono
-            created = now_created if created is None else created
-        log._emit_level(msg, level, module=module, mono=mono, created=created)
-    else:
-        log(msg)
+def emit_record(level, module, message, *, mono=None, created=None):
+    """子进程队列转发的底层入口：原样写回主进程 evo 日志器，不生成或传递 logger 对象。"""
+    _log_to(logging.getLogger("evo"), level, module, message, mono=mono, created=created)
 
 
 def setup_logging():
@@ -188,14 +143,14 @@ def setup_logging():
 
 
 def _plain_macro(level, name):
-    def emit(module, message, *args):
-        _log_to(logging.getLogger("evo"), level, module, message, args)
+    def emit(module, message, *args, **kwargs):
+        _log_to(logging.getLogger("evo"), level, module, message, args, **kwargs)
     emit.__name__ = name
     return emit
 
 
 def _limited_macro(level, seconds, name):
-    def emit(module, message, *args):
+    def emit(module, message, *args, **kwargs):
         logger = logging.getLogger("evo")
         if not logger.isEnabledFor(level):
             return
@@ -207,7 +162,7 @@ def _limited_macro(level, seconds, name):
             if last is not None and mono - last < seconds:
                 return
             _RATE_LAST[key] = mono
-        _log_to(logger, level, module, message, args, mono=mono, created=time.time())
+        _log_to(logger, level, module, message, args, mono=mono, created=time.time(), **kwargs)
     emit.__name__ = name
     return emit
 

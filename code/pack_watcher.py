@@ -56,21 +56,20 @@ def _append_pack_log(path, now, message, level="INFO", *, mono=None):
 class PackWatcher:
     """实战采集的开箱观察器，和对局记录共用引擎与数据库。"""
 
-    def __init__(self, engine, conn, log, *, folder=None, log_path=None, roi_resolver=None, auto_calibrator=None):
+    def __init__(self, engine, conn, *, folder=None, log_path=None, roi_resolver=None, auto_calibrator=None):
         self.detector = PackScreenDetector(engine, roi_resolver=roi_resolver, auto_calibrator=auto_calibrator)
         self.counter = PackCounter(self.detector.cfg, self._save)
-        self.conn, self.log = conn, log
+        self.conn = conn
         self.folder = pack_storage.packs_dir() if folder is None else folder
         self.log_path = LOG_DIR / "packs.log" if log_path is None else Path(log_path)
         self.saved = 0
         self.receipt_info = None
         self._last_trace = None
-        self._started_at = datetime.now()
         self._seen_chooser = False
         self._logged_cold_reward = False
         self._frame_size = None
         cal_mode = ("官方优先" if getattr(roi_resolver, "official_first", True) else "自定义优先") if roi_resolver is not None else "默认区域"
-        self._pack_log(self._started_at, f"开箱计数器已启动，等待进入开箱页面（{cal_mode}）")
+        self._pack_log(datetime.now(), f"开箱计数器已启动，等待进入开箱页面（{cal_mode}）")
 
     @property
     def active(self):
@@ -120,7 +119,7 @@ class PackWatcher:
         if screen.page in ("batch", "single"):
             if not self._seen_chooser and not self._logged_cold_reward:
                 self._logged_cold_reward = True
-                self._pack_log(now, f"本轮采集启动于 {self._started_at:%H:%M:%S}，尚未进入选择页")
+                self._pack_log(now, "本次采集尚未进入选择页")
             remaining = screen.remaining if screen.page == "single" else None
             label = screen.single_label if screen.page == "single" else None
             key = ("reward", screen.page, label, remaining)

@@ -759,7 +759,7 @@ def finder_checks(tmp):
     local = evo_dir(tmp / "find" / "local")
     pointed = evo_dir(tmp / "find" / "pointed")
     (local / "data_location.txt").write_text(str(pointed), encoding="utf-8")
-    empty = evo_dir(tmp / "find" / "empty", log=False)
+    empty = evo_dir(tmp / "find" / "empty")
     lonely = evo_dir(tmp / "find" / "lonely")
     exes = [(tmp / "find" / "progA" / "Evo.exe", "正在运行的 Evo"), (prog_b / "Evo.exe", "开机自启"),
             (tmp / "find" / "progA" / "Evo.exe", "开机自启")]

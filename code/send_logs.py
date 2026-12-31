@@ -27,7 +27,6 @@
 import hashlib
 import io
 import json
-import logging
 import os
 import platform
 import re
@@ -47,8 +46,8 @@ import storage
 import telemetry
 import win_folders
 from paths import DATA_DIR, FROZEN, LOG_DIR
+from evo_log import EVO_LOGI, EVO_LOGW
 
-log = logging.getLogger("evo")
 
 LOGS_PATH = "/v1/logs"
 MAX_ZIP = 5 * 1024 * 1024  # 和服务器一样（logs.js 的 MAX_LOG_BYTES）
@@ -419,7 +418,7 @@ def send(note=""):
         entries = _snapshot(log_files(), obs_log_files())
         fp = _fingerprint(entries, note, info["Evo"]["设置"])
     except Exception as e:
-        log.warning("发送日志：打包出错（%s: %s）", type(e).__name__, e)
+        EVO_LOGW("send_logs", "发送日志：打包出错（%s: %s）", type(e).__name__, e)
         return {"ok": False, "error": f"打包出错（{type(e).__name__}）"}
     key = (target_url, fp)
     now = time.monotonic()
@@ -427,20 +426,20 @@ def send(note=""):
         entry = _LAST_SEND.get(key)
         cached = dict(entry) if entry and now - entry["ts"] < DEDUP_SECONDS else None
     if cached is not None:
-        log.info("发送日志：日志内容未变化，复用短码 %s（%d 个日志文件，压缩包 %d KB）",
+        EVO_LOGI("send_logs", "发送日志：日志内容未变化，复用短码 %s（%d 个日志文件，压缩包 %d KB）",
                  cached["code"], cached["files"], cached["kb"])
         return {"ok": True, "code": cached["code"], "files": cached["files"], "kb": cached["kb"], "reused": True}
     try:
         data, files = _pack(entries, info, note)
         del entries  # 上传等待期间不再占用整份日志的内存
     except Exception as e:  # 打包都不行（极少见）：说清楚，不让页面卡住
-        log.warning("发送日志：打包出错（%s: %s）", type(e).__name__, e)
+        EVO_LOGW("send_logs", "发送日志：打包出错（%s: %s）", type(e).__name__, e)
         return {"ok": False, "error": f"打包出错（{type(e).__name__}）"}
     kb = max(1, round(len(data) / 1024))
     try:
         code = upload(data)
     except SendError as e:
-        log.info("发送日志：没发出去（%s；%d 个日志文件，压缩包 %d KB）", e, len(files), kb)
+        EVO_LOGI("send_logs", "发送日志：没发出去（%s；%d 个日志文件，压缩包 %d KB）", e, len(files), kb)
         return {"ok": False, "error": str(e)}
     ts = time.monotonic()
     with _LAST_SEND_LOCK:
@@ -448,7 +447,7 @@ def send(note=""):
         for k in expired:
             del _LAST_SEND[k]
         _LAST_SEND[key] = {"ts": ts, "code": code, "files": len(files), "kb": kb}
-    log.info("发送日志：发出去了，短码 %s（%d 个日志文件，压缩包 %d KB%s）", code, len(files), kb,
+    EVO_LOGI("send_logs", "发送日志：发出去了，短码 %s（%d 个日志文件，压缩包 %d KB%s）", code, len(files), kb,
              "，带了问题描述" if (note or "").strip() else "")
     return {"ok": True, "code": code, "files": len(files), "kb": kb}
 
@@ -459,9 +458,9 @@ def save(note=""):
         data, files = build_zip(note)
         path = save_to_desktop(data)
     except OSError as e:
-        log.info("导出日志：存到桌面没成功（%s）", e)
+        EVO_LOGI("send_logs", "导出日志：存到桌面没成功（%s）", e)
         return {"ok": False, "error": f"存不了（{e.strerror or e}）"}
-    log.info("导出日志：存到了桌面（%s，%d 个日志文件，压缩包 %d KB）",
+    EVO_LOGI("send_logs", "导出日志：存到了桌面（%s，%d 个日志文件，压缩包 %d KB）",
              path.name, len(files), max(1, round(len(data) / 1024)))
     return {"ok": True, "path": str(path), "name": path.name}
 

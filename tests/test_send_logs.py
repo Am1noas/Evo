@@ -294,7 +294,7 @@ def snapshot_checks(info):
 
         with (mock.patch.object(Path, "open", track), mock.patch.object(send_logs, "LOG_DIR", root),
               mock.patch.object(send_logs, "obs_log_files", return_value=[normal, crash]),
-              mock.patch.object(send_logs, "collect_info", collect), mock.patch.object(send_logs, "log"),
+              mock.patch.object(send_logs, "collect_info", collect),
               mock.patch.object(send_logs, "_LAST_SEND", {}),
               mock.patch.object(send_logs, "upload", side_effect=["TEST01", "TEST02"]) as upload):
             first = send_logs.send()
