@@ -4,7 +4,6 @@
 
 import base64
 import io
-import logging
 import os
 import threading
 from datetime import date, datetime
@@ -21,6 +20,7 @@ import screenshots
 import storage
 from panel_common import back_to_page, db, db_path, size_text, switch_saved
 from paths import CAPTURES_DIR
+from evo_log import EVO_LOGE
 
 bp = Blueprint("data", __name__)
 
@@ -71,13 +71,12 @@ def data_move_progress():
 @bp.post("/old-data")
 def old_data_answer():
     """页面顶部"找到了你以前的战绩"的回答（old_data.py）：接着用（和设置页"改用那份数据"一样，Evo 会重新打开）/ 不用了。"""
-    log = logging.getLogger("evo").info
     if request.form.get("use") != "1":
-        old_data.decline(log)
+        old_data.decline()
         flash("好的，接着用现在这个数据文件夹。以后想换，可以在\"设置\"→\"数据与隐私\"里改。", "ok")
         return back_to_page()
     try:
-        old_data.use(log)
+        old_data.use()
     except data_move.MoveError as e:
         flash(f"没改成：{e}", "error")
     return back_to_page()
@@ -234,7 +233,7 @@ def phone_transfer_action():
     try:
         transfer = phone_transfer.Transfer(ip, adapters[ip][1], payload)
     except (OSError, ImportError):
-        logging.getLogger("evo").exception("手机传战绩：开启传输失败")
+        EVO_LOGE("panel_data", "手机传战绩：开启传输失败", exc_info=True)
         return jsonify(error="暂时无法开启传输，请检查网络，然后重试。"), 503
     try:
         svg = base64.b64encode(transfer.svg().encode()).decode("ascii")
