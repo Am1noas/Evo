@@ -24,6 +24,7 @@ from pack_ocr import (
     fingerprint,
     load_packs_config as load_packs_config,
     matches_hold_label,
+    normalize_hdr_frame,
     trim_line,
     white_pixels,
 )
@@ -101,7 +102,7 @@ def _pack_view(frame, cfg, *, bars=None, aspect=None):
     has_bars = cx != 0 or cy != 0 or cw != width or ch != height
     stretched = abs(stretch_x - 1.0) > 0.03
     if not has_bars and not stretched:
-        return _PackView(frame, 0, 0, 1.0, 1.0, (0, 0, width, height), True)
+        return _PackView(normalize_hdr_frame(frame), 0, 0, 1.0, 1.0, (0, 0, width, height), True)
     work = frame[cy:cy1, cx:cx1] if has_bars else frame
     scale_x = 1.0
     if stretched and work.size:
@@ -110,7 +111,7 @@ def _pack_view(frame, cfg, *, bars=None, aspect=None):
             interp = cv2.INTER_AREA if un_w < cw else cv2.INTER_LINEAR
             work = cv2.resize(work, (un_w, ch), interpolation=interp)
             scale_x = cw / un_w
-    return _PackView(work, cx, cy, scale_x, 1.0, (cx, cy, cw, ch), False)
+    return _PackView(normalize_hdr_frame(work), cx, cy, scale_x, 1.0, (cx, cy, cw, ch), False)
 
 
 def _find_button(frame, cfg):
