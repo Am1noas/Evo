@@ -186,5 +186,10 @@ class SummarySameRoundDedupTests(unittest.TestCase):
         self.assertEqual(by_id[second_id]["damage"], 22)
 
 
+def main() -> bool:
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(SummarySameRoundDedupTests)
+    return unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
+
+
 if __name__ == "__main__":
-    unittest.main()
+    raise SystemExit(0 if main() else 1)
