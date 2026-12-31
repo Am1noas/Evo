@@ -729,7 +729,7 @@ class PostMatchContractTest(unittest.TestCase):
         self.addCleanup(conn.close)
         t0 = datetime(2026, 12, 24, 20, 0, 0)
         stamp1 = f"{t0:{post_match.STAMP}}"
-        pm = post_match.PostMatch(conn, log=lambda *_: None)
+        pm = post_match.PostMatch(conn)
 
         # 第 1 局总结页入库后在面板删除 随后第 1 局完整经验值页到达
         summary1 = {"placement": 6, "kills": 2, "assists": 1, "damage": 780}
