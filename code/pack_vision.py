@@ -661,6 +661,7 @@ class PackScreenDetector:
 
     def discover_reward_rois(self, frame, detected, bounds, rois):
         """只在已认出的奖励页补齐缺少的像素框。"""
+        frame = normalize_hdr_frame(frame)
         x, y, w, h = bounds
         rules = self.cfg["heirloom"]
         if detected.page == "single":
@@ -696,6 +697,7 @@ class PackScreenDetector:
 
     def read_calibration_roi(self, frame, name, roi):
         """用采集时的规则试读指定像素框，未识别时留空。"""
+        frame = normalize_hdr_frame(frame)
         if name in ("pack_title", "pack_reward_title"):
             page = self._read_title(_crop_box(frame, roi))
             return page if page == "batch" or (name == "pack_title" and page == "chooser") else None
@@ -717,6 +719,7 @@ class PackScreenDetector:
 
     def verify_calibration_roi(self, frame, name, roi, detected):
         """用实际落盘的裁片重新核对一项开箱区域。"""
+        frame = normalize_hdr_frame(frame)
         if name == "pack_title" and detected.page in ("chooser", "batch"):
             return self.read_calibration_roi(frame, name, roi) == detected.page
         if name == "pack_button" and detected.page == "chooser":

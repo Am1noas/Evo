@@ -569,21 +569,35 @@ def thin_crop_safety_checks(out, folder):
 
 
 def hdr_and_six_row_checks(out):
-    # 3440×1440 未映射 HDR 发灰合成帧：黑位 50、纯白 179、实测蓝色箱名 HSV=(106,86,84)、衰减橙边与暗底边
-    hdr = np.full((1440, 3440, 3), 50, dtype=np.uint8)
+    # 3440×1440 真实分布未映射 HDR 发灰帧 含左侧暗角 p1=1 抬升暗底 p5=52 与 85~115 中灰背景及零星 255 光标亮点
+    hdr = np.full((1440, 3440, 3), 52, dtype=np.uint8)
+    hdr[:1000, :100] = 1
+    mid_gray = np.linspace(85, 115, 1600, dtype=np.uint8)[None, :, None]
+    hdr[400:1440, 1200:2800] = mid_gray
+    hdr[700:712, 1700:1712] = 255
     for x in range(90, 420, 12):
         hdr[76:124, x:x + 4] = (179, 179, 179)
-    hdr[1200:1204, 1712:2180] = (56, 75, 139)
-    hdr[1316:1320, 1740:2152] = (83, 82, 91)
+    hdr[1200:1204, 1712:2180] = (62, 92, 152)
+    hdr[1316:1320, 1740:2152] = (75, 80, 118)
     hdr[1242:1272, 1910:2070] = (179, 179, 179)
     hdr[1116:1132, 1870:2020] = (179, 179, 179)
-    blue_hdr = tuple(int(v) for v in cv2.cvtColor(np.uint8([[[106, 86, 84]]]), cv2.COLOR_HSV2BGR)[0, 0])
+    blue_hdr = (118, 90, 65)
     hdr[1078:1098, 1890:2010] = blue_hdr
 
+    # 带中灰背景 暗角 p1=1 与零星 255 光标的 HDR 长按帧和未悬停选择帧均能命中按钮且背景不泛白
+    hdr_mapped = normalize_hdr_frame(hdr)
     hdr_btn = find_button(hdr)
-    out["未映射 HDR 发灰帧上 find_button 恢复衰减橙边悬停识别"] = (
-        hdr_btn is not None and hdr_btn.orange
-        and abs(hdr_btn.top - 1200) <= 2 and abs(hdr_btn.bottom - 1316) <= 2)
+    unhovered = hdr.copy()
+    unhovered[1200:1204, 1712:2180] = (179, 179, 179)
+    unhovered[1316:1320, 1740:2152] = (179, 179, 179)
+    unhovered_btn = find_button(unhovered)
+    out["含暗角与中灰背景及光标亮点的未映射 HDR 帧触发归一化且不泛白并恢复橙边按钮"] = (
+        hdr_mapped is not hdr
+        and int(hdr_mapped[900, 2790, 0]) < load_packs_config()["button"]["white"]
+        and hdr_btn is not None and hdr_btn.orange
+        and abs(hdr_btn.top - 1200) <= 2 and abs(hdr_btn.bottom - 1316) <= 2
+        and unhovered_btn is not None and not unhovered_btn.orange
+        and abs(unhovered_btn.top - 1200) <= 2 and abs(unhovered_btn.bottom - 1316) <= 2)
 
     # 21:9 带鱼屏左右各 440 px 纯黑黑边（像素值 0）时，有效画面区仍触发 HDR 归一化且黑边保持为 0
     pillarboxed = hdr.copy()
@@ -609,17 +623,21 @@ def hdr_and_six_row_checks(out):
     with (patch.object(detector.reader, "read_suffixes", return_value=["开启组合包"]),
           patch.object(detector.reader, "read", side_effect=lambda name, *_a, **_kw: ocr_map.get(name, ""))):
         detected = detector.read(hdr)
-    out["未映射 HDR 发灰帧经 PackScreenDetector.read 同步恢复标题、蓝箱型、长按橙边与数量"] = (
+        btn_roi = detector.last_discovered_rois.get("pack_button")
+        type_roi = detector.last_discovered_rois.get("pack_type")
+        cal_btn_ok = btn_roi is not None and detector.verify_calibration_roi(hdr, "pack_button", btn_roi, detected)
+        cal_type_ok = type_roi is not None and detector.read_calibration_roi(hdr, "pack_type", type_roi) == "稀有"
+    out["未映射 HDR 发灰帧经 PackScreenDetector.read 与自动校准验框同步恢复标题、蓝箱型、长按橙边与数量"] = (
         detected == Screen("chooser", 10, "稀有", holding=True)
         and "pack_title" in detector.last_discovered_rois
-        and "pack_type" in detector.last_discovered_rois)
+        and "pack_type" in detector.last_discovered_rois
+        and cal_btn_ok and cal_type_ok)
 
     # 校验 HDR LUT 映射后纯白、蓝/金/红箱型颜色全部落回既有 SDR 阈值
-    hdr_mapped = normalize_hdr_frame(hdr)
     cfg_colors = load_packs_config()["colors"]
-    gold_hdr = tuple(int(round(50 + ((c / 255.0) ** 2.2) * (179 - 50))) for c in (30, 185, 225))
-    red_hdr = tuple(int(round(50 + ((c / 255.0) ** 2.2) * (179 - 50))) for c in (45, 50, 215))
-    palette = np.full((600, 800, 3), 50, dtype=np.uint8)
+    gold_hdr = tuple(int(round(52 + ((c / 255.0) ** 2.2) * (179 - 52))) for c in (30, 185, 225))
+    red_hdr = tuple(int(round(52 + ((c / 255.0) ** 2.2) * (179 - 52))) for c in (45, 50, 215))
+    palette = np.full((600, 800, 3), 52, dtype=np.uint8)
     palette[20:120, 20:120] = (179, 179, 179)
     palette[20:120, 140:240] = blue_hdr
     palette[20:120, 260:360] = gold_hdr
