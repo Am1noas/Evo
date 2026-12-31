@@ -1,4 +1,4 @@
-"""日志降噪与提密：多行父子块保倒序层级、对局/大厅/OCR 降噪、局号关联与开箱日志补盲。"""
+"""日志降噪与提密：多行父子块保层级、对局/大厅/OCR 降噪、局号关联与开箱日志补盲。"""
 
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -22,7 +22,6 @@ import in_match
 import live_collect
 import logging
 import lobby
-import log_export
 import ocr
 import pack_watcher
 from pack_vision import Screen
@@ -255,7 +254,7 @@ class LogDensityTest(unittest.TestCase):
         handover = next(line for line in logs if "对局中的数据" in line)
         self.assertIn("倒地 6 次、其中 <3s 抖动 4 次、复活 1 次、折叠抖动日志 2 条", handover)
 
-    def test_usage_multiline_block_stays_parent_above_child_when_reversed_and_meter_carries_match_id(self):
+    def test_usage_multiline_block_stays_parent_above_child_and_meter_carries_match_id(self):
         lines = []
         watch = SimpleNamespace(
             started=0,
@@ -271,13 +270,7 @@ class LogDensityTest(unittest.TestCase):
         self.assertTrue(lines[0].startswith("占用："))
         self.assertIn("｜", lines[0])
         self.assertIn("\n           电脑：可用内存 4.0 GB（共 16.0 GB）", lines[0])
-
-        raw = (
-            "2026-12-17 10:00:00 [INFO] " + lines[0] + "\n"
-            "2026-12-17 10:05:00 [INFO] 后续正常记录\n"
-        )
-        exported = log_export.newest_first(raw)
-        self.assertLess(exported.index("占用："), exported.index("电脑：可用内存 4.0 GB"), exported)
+        self.assertLess(lines[0].index("占用："), lines[0].index("电脑：可用内存 4.0 GB"), lines[0])
 
         meter_logs = []
         clock = [0.0]
@@ -322,7 +315,7 @@ class LogDensityTest(unittest.TestCase):
         self.assertIn("进入选择页（暂未读到数量，箱型 稀有，画面 2560×1440）", text)
         self.assertIn("｜账号 #7", text)
 
-    def test_multiline_child_warn_and_flap_warn_route_to_warn_level_and_reverse_cleanly(self):
+    def test_multiline_child_warn_and_flap_warn_route_to_warn_level(self):
         records = []
 
         class _MemHandler(logging.Handler):
@@ -348,8 +341,6 @@ class LogDensityTest(unittest.TestCase):
         self.assertNotIn("⚠ ", records[1])
         self.assertIn("[WARN] 对局中意外加载识别模型（用时 150 毫秒）", records[2])
         self.assertNotIn("⚠ ", records[2])
-        exported = log_export.newest_first("\n".join(records) + "\n")
-        self.assertLess(exported.index("第 1 局（编号 9）"), exported.index("⚠ 名次没读出来"), exported)
 
     def test_match_meter_commit_round_preserves_non_summary_match_and_lazy_id(self):
         meter_logs = []
@@ -390,7 +381,7 @@ class LogDensityTest(unittest.TestCase):
             self.assertEqual(len(meter_logs), 1, meter_logs)
             self.assertEqual(id_calls[0], 1)
 
-    def test_log_speed_counts_short_summary_inside_multiline_record_raw_and_reversed(self):
+    def test_log_speed_counts_short_summary_inside_multiline_record(self):
         import subprocess
         import sys
         from _bootstrap import TOOLS
@@ -405,12 +396,11 @@ class LogDensityTest(unittest.TestCase):
         )
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "evo.log"
-            for text in (raw, log_export.newest_first(raw)):
-                path.write_bytes(text.encode("utf-8"))
-                out = subprocess.check_output(
-                    [sys.executable, str(TOOLS / "log_speed.py"), str(path)], encoding="utf-8"
-                )
-                self.assertIn("存了 2 次，其中没读完就离开 1 次", out, out)
+            path.write_bytes(raw.encode("utf-8"))
+            out = subprocess.check_output(
+                [sys.executable, str(TOOLS / "log_speed.py"), str(path)], encoding="utf-8"
+            )
+            self.assertIn("存了 2 次，其中没读完就离开 1 次", out, out)
 
 
 def main():

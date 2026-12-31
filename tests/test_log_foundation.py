@@ -21,7 +21,6 @@ import fake_game  # noqa: F401 先切到临时数据目录避免碰正式配置
 import evo_app
 import fetch_logs
 import live_collect
-import log_export
 import pack_watcher
 import system_load
 import tester_answers
@@ -167,18 +166,16 @@ class LogFoundationTest(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             log_path = root / "evo.log"
-            for content in (raw_tagged, log_export.newest_first(raw_tagged)):
-                log_path.write_text(content, encoding="utf-8")
-                trials = []
-                start, end = fetch_logs.time_range(log_path, trials)
-                self.assertEqual((start, end), ("2026-12-17 08:00:00", "2026-12-17 08:00:07"))
-                self.assertEqual(trials, ["2026-12-17 08:00:06 试录结果：OBS · 成功 · 5.0 秒"])
-                speed = subprocess.check_output(
-                    [sys.executable, str(TOOLS / "log_speed.py"), str(log_path)], encoding="utf-8"
-                )
-                self.assertIn("中位 3 秒", speed)
-                self.assertIn("中位 4 秒", speed)
             log_path.write_text(raw_tagged, encoding="utf-8")
+            trials = []
+            start, end = fetch_logs.time_range(log_path, trials)
+            self.assertEqual((start, end), ("2026-12-17 08:00:00", "2026-12-17 08:00:07"))
+            self.assertEqual(trials, ["2026-12-17 08:00:06 试录结果：OBS · 成功 · 5.0 秒"])
+            speed = subprocess.check_output(
+                [sys.executable, str(TOOLS / "log_speed.py"), str(log_path)], encoding="utf-8"
+            )
+            self.assertIn("中位 3 秒", speed)
+            self.assertIn("中位 4 秒", speed)
             events = tester_answers.log_events(root, datetime(2026, 12, 17, 7, 59, 0), datetime(2026, 12, 17, 8, 5, 0))
             self.assertEqual(events, [(datetime(2026, 12, 17, 8, 0, 0), "lobby")])
 

@@ -5,7 +5,7 @@
 - 只存到本地（「导出日志文件」，/settings/save-logs，2026-12-10 用户要的）：同一个 build_zip 打包，存到桌面、
   在资源管理器里选中，不上传；文件名 EVOLogs-日期.zip（本地日期，纯 ASCII），同一天再导出是 -2、-3…，不覆盖。
 - 发什么（压缩包，build_zip）：
-  - evo_logs/：logs\\evo.log、logs\\packs.log 和两者的轮换备份，按写入顺序从新到旧排列（保留游戏名和 ID）；
+  - evo_logs/：logs\\evo.log、logs\\packs.log 和两者的轮换备份，按原写入顺序从旧到新排列（保留游戏名和 ID）；
     试录结果摘要写在 evo.log 里，一并带上，
     只把路径里的 Windows 用户名换成 ***（C:\\Users\\张三\\… → C:\\Users\\***\\…）
   - info.txt / info.json：Evo 版本、Windows 版本、显示器、显卡、Apex 视频设置里的分辨率、兼容性设置、
@@ -42,7 +42,6 @@ from datetime import datetime
 from pathlib import Path
 
 import evo_usage
-import log_export
 import net_route
 import storage
 import telemetry
@@ -239,7 +238,7 @@ def render_info(info, files, obs_files=()):
     lines += [f"  {k} = {json.dumps(v, ensure_ascii=False)}" for k, v in evo["设置"].items()]
     lines.append("  日志：" + ("、".join(f"{name}（{size // 1024} KB）" for name, size in files) or "一个都没有"))
     if files:
-        lines.append("  每份 Evo 日志从新到旧排列，异常栈按原顺序保留。更早的记录见 .1、.2 等备份。")
+        lines.append("  每份 Evo 日志按写入顺序（从旧到新）排列，异常栈保持原顺序。更早的记录见 .1、.2 等备份。")
     lines.append("  内置 OBS 的日志：" + ("、".join(f"{name}（{size // 1024} KB）" for name, size in obs_files)
                                       or "没有（没开过录像，或者录制策略不是 Evo）"))
     usage = info.get("对局中 Evo 的占用")
@@ -274,8 +273,6 @@ def _snapshot(logs, obs_logs):
                 if not raw:
                     continue
             text = mask_user(raw.decode("utf-8", errors="replace"))
-            if folder:
-                text = log_export.newest_first(text)
             entries[name] = text.encode("utf-8")
     return entries
 

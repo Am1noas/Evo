@@ -613,16 +613,14 @@ class StatusLogTest(unittest.TestCase):
                 self.assertRegex(stream.getvalue().splitlines()[-1],
                                  rf"^\d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d \[{level}\] 在局外（识别到：经验值页）$")
         raw = stream.getvalue()
-        exported = log_export.newest_first(raw)
-        self.assertIn("│  [ERROR] 在局外", exported.splitlines()[0])
+        self.assertIn("[ERROR] 在局外", raw.splitlines()[-1])
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "evo.log"
-            for text in (raw, exported):
-                path.write_text(text, encoding="utf-8")
-                self.assertEqual([body for _, body in log_export.chronological_entries(path)],
-                                 ["在局外（识别到：经验值页）"] * 9)
-                out = subprocess.check_output([sys.executable, str(TOOLS / "log_speed.py"), str(path)], encoding="utf-8")
-                self.assertIn("经验值页：进了 0 次", out)
+            path.write_text(raw, encoding="utf-8")
+            self.assertEqual([body for _, body in log_export.chronological_entries(path)],
+                             ["在局外（识别到：经验值页）"] * 9)
+            out = subprocess.check_output([sys.executable, str(TOOLS / "log_speed.py"), str(path)], encoding="utf-8")
+            self.assertIn("经验值页：进了 0 次", out)
 
     def test_collect_process_forwards_explicit_level(self):
         queue = Queue()

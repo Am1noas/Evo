@@ -494,7 +494,7 @@ class SummaryWatcher:
             f"击杀/助攻/击倒 {show(values['kda'])}，伤害 {show(values['damage'])}"
             + (f"（{modes.label(mode)}）" if mode else "")
         ]
-        # 此处有意为之 问题明细并入同一条多行记录 倒序导出时父行始终留在子行上方
+        # 此处有意为之 问题明细并入同一条多行记录 保持父行在上、子行在下
         record_lines.extend(f"           ⚠ {p}" for p in problems)
         self.log("\n".join(record_lines))
         self.post.on_summary_saved(match_id, values, when)
@@ -1546,7 +1546,7 @@ class Usage:
                 if sent:
                     names = {"memory": "内存", "vram": "显存"}
                     lines.append(f"           已在消息中心提醒玩家：对局中{'、'.join(names[k] for k in sent)}快用完了")
-            # 此处有意为之 占用与电脑明细并成单条多行块 防止倒序导出时子行翻到父行上方
+            # 此处有意为之 占用与电脑明细并成单条多行块 导出后仍保持父行在上、子行在下
             self.log("\n".join(lines) + (slow.summary() if slow is not None else ""))
 
     def total(self):
