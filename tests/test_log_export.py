@@ -1,4 +1,4 @@
-"""读取本地与导出日志：正序保留、旧版倒序还原，兼容毫秒、异常栈与原生崩溃块。"""
+"""读取本地与导出日志：新毫秒前缀、旧版日志和旧版倒序还原，兼容异常栈与原生崩溃块。"""
 
 from pathlib import Path
 import subprocess
@@ -13,6 +13,22 @@ import log_export
 
 
 class ExportReadTest(unittest.TestCase):
+    def test_new_prefix_and_mixed_old_new_logs_keep_order(self):
+        raw = (
+            "[25680.199 2026-12-16 23:59:59.123] [I|live_collect] 开始\n"
+            "2026-12-17 00:00:00 [INFO] 旧格式\n"
+            "[25680.299 2026-12-17 00:00:01.456] [W|status_log] [00:00:01] 警告\n"
+            "  续行\n"
+        )
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "evo.log"
+            path.write_text(raw, encoding="utf-8")
+            self.assertEqual(list(log_export.chronological_entries(path)), [
+                ("2026-12-16 23:59:59.123", "开始"),
+                ("2026-12-17 00:00:00", "旧格式"),
+                ("2026-12-17 00:00:01.456", "[00:00:01] 警告\n  续行"),
+            ])
+
     def test_chronological_log_keeps_order_and_multiline_records(self):
         trace = ('Traceback (most recent call last):\r\n  File "app.py", line 3\r\n'
                  '    raise ValueError()\r\nValueError: failed')
@@ -67,21 +83,25 @@ class ExportReadTest(unittest.TestCase):
                     ("2026-12-17 10:00:00", "运行中"),
                 ])
 
-    def test_log_speed_accepts_chronological_and_legacy_reversed_logs(self):
+    def test_log_speed_accepts_new_old_and_legacy_reversed_logs(self):
         raw = ("2026-12-17 08:00:01 [INFO] 提示音：对局结束\n"
                "2026-12-17 08:00:02 [INFO] [08:00:00] 第 1 局（编号 1）\n"
                "2026-12-17 08:00:05 [INFO] [08:00:00] 提示音：总结页读完了\n")
+        new = ("[25680.199 2026-12-17 08:00:01.000] [I|live_collect] 提示音：对局结束\n"
+               "[25680.299 2026-12-17 08:00:02.000] [I|live_collect] [08:00:00] 第 1 局（编号 1）\n"
+               "[25680.599 2026-12-17 08:00:05.000] [I|live_collect] [08:00:00] 提示音：总结页读完了\n")
         legacy = ("2026-12-17 08:00:05  │  [INFO] [08:00:00] 提示音：总结页读完了\n"
                   "2026-12-17 08:00:02  │  [INFO] [08:00:00] 第 1 局（编号 1）\n"
                   "2026-12-17 08:00:01  │  [INFO] 提示音：对局结束\n")
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "evo.log"
             reports = []
-            for text in (raw, legacy):
+            for text in (raw, new, legacy):
                 path.write_text(text, encoding="utf-8")
                 reports.append(subprocess.check_output(
                     [sys.executable, str(TOOLS / "log_speed.py"), str(path)], encoding="utf-8"))
             self.assertEqual(reports[0], reports[1])
+            self.assertEqual(reports[0], reports[2])
             self.assertIn("中位 3 秒", reports[1])
             self.assertIn("中位 4 秒", reports[1])
 

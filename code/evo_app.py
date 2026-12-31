@@ -41,6 +41,7 @@ import time
 import traceback
 import webbrowser
 from ctypes import wintypes
+from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from queue import Empty
@@ -158,24 +159,46 @@ def _wait_and_report_hotkey(key, wait_seconds, log, notify, update_menu, stopped
 # ---------- 运行记录 ----------
 
 _LEVEL_LABELS = {
-    logging.DEBUG: "DEBUG",
-    logging.INFO: "INFO",
-    logging.WARNING: "WARN",
-    logging.ERROR: "ERROR",
-    logging.CRITICAL: "ERROR",
+    logging.DEBUG: "D",
+    logging.INFO: "I",
+    logging.WARNING: "W",
+    logging.ERROR: "E",
+    logging.CRITICAL: "E",
 }
 _WARN_GLYPH = re.compile(r"^(\[\d{2}:\d{2}:\d{2}\] | {11})?⚠\s*")
 
 
+def _module_from_frame(frame):
+    """调用日志的文件模块名，和 logging 的 record.module 口径一致。"""
+    name = os.path.splitext(os.path.basename(frame.f_code.co_filename))[0]
+    return name if name and not name.startswith("<") else "evo"
+
+
+def _log_meta(record):
+    """取记录原来的单调时间、墙上时间和文件模块，子进程转发时一并带回主进程。"""
+    mono = getattr(record, "evo_mono", None)
+    if mono is None:  # 直接 logger.info 的普通记录
+        mono = time.monotonic()
+    created = getattr(record, "evo_created", record.created)
+    module = getattr(record, "evo_module", None) or getattr(record, "module", None) or "evo"
+    return mono, created, module
+
+
 class _EvoFormatter(logging.Formatter):
-    """落盘与控制台统一输出 [INFO]/[WARN]/[ERROR]，不修改全局 logging 级别名。"""
+    """统一输出 [单调秒 墙上时间(毫秒)] [级别|文件模块]，不修改全局 logging 级别名。"""
 
     def __init__(self):
-        super().__init__("%(asctime)s [%(evo_level)s] %(message)s", "%Y-%m-%d %H:%M:%S")
+        super().__init__("%(evo_prefix)s %(message)s")
 
     def format(self, record):
-        # 此处有意为之 仅在输出格式化阶段映射 WARN 避免改全局 addLevelName 影响单测对 WARNING 的断言
-        record.evo_level = _LEVEL_LABELS.get(record.levelno, record.levelname)
+        # 同一条记录可能交给文件和控制台两个 handler，第一次格式化时定下单调时间，避免两行差几毫秒
+        if not hasattr(record, "evo_mono"):
+            record.evo_mono = time.monotonic()
+        created = getattr(record, "evo_created", record.created)
+        module = getattr(record, "evo_module", None) or getattr(record, "module", None) or "evo"
+        level = _LEVEL_LABELS.get(record.levelno, "I")
+        wall = datetime.fromtimestamp(created).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        record.evo_prefix = f"[{record.evo_mono:.3f} {wall}] [{level}|{module}]"
         return super().format(record)
 
 
@@ -189,12 +212,13 @@ class _QueueLogHandler(logging.Handler):
 
     def emit(self, record):
         try:
-            self.queue.put(("log", record.levelno, self.format(record)))
+            mono, created, module = _log_meta(record)
+            self.queue.put(("log", record.levelno, self.format(record), mono, created, module))
         except Exception:  # noqa: BLE001 子进程日志转发失败不能反向打断主业务
             pass
 
 
-def _emit_log(logger, msg, level=None):
+def _emit_log(logger, msg, level=None, *, module="evo", mono=None, created=None):
     """单点分级写入：带显式级别直写，否则自动识别行首 ⚠ 告警（落盘去重 ⚠）和 Traceback 错误。"""
     text = str(msg)
     if level is None:
@@ -206,24 +230,42 @@ def _emit_log(logger, msg, level=None):
         else:
             level = logging.INFO
     if level == logging.WARNING and _WARN_GLYPH.match(text):
-        # 此处有意为之 仅在落盘入口剥离行首 ⚠ 避免与 [WARN] 重复 且不破坏单测内存回调断言
+        # 此处有意为之 仅在落盘入口剥离行首 ⚠ 避免与 W 级别前缀重复 且不破坏单测内存回调断言
         text = _WARN_GLYPH.sub(lambda m: m.group(1) or "", text, count=1)
-    logger.log(level, "%s", text)
+    if mono is None:
+        mono = time.monotonic()
+    if created is None:
+        created = time.time()
+    logger.log(level, "%s", text, extra={
+        "evo_module": module, "evo_mono": mono, "evo_created": created,
+    })
 
 
 def _make_log(logger):
     """生成兼容普通单参 log(msg) 回调且支持显式级别路由的日志函数。"""
-    def emit(msg, level=None):
-        _emit_log(logger, msg, level)
+    def emit(msg, level=None, *, module=None, mono=None, created=None):
+        if module is None:
+            module = _module_from_frame(sys._getframe(1))
+        if mono is None or created is None:
+            now_mono, now_created = time.monotonic(), time.time()
+            mono = now_mono if mono is None else mono
+            created = now_created if created is None else created
+        _emit_log(logger, msg, level, module=module, mono=mono, created=created)
 
     emit._emit_level = emit
     return emit
 
 
-def _write_log(log, msg, level=None):
+def _write_log(log, msg, level=None, *, mono=None, created=None, module=None):
     """优先走带级别路由的日志入口，单测传入普通 list.append 时原样回退单参调用。"""
-    if level is not None and hasattr(log, "_emit_level"):
-        log._emit_level(msg, level)
+    if hasattr(log, "_emit_level"):
+        if module is None:
+            module = _module_from_frame(sys._getframe(1))
+        if mono is None or created is None:
+            now_mono, now_created = time.monotonic(), time.time()
+            mono = now_mono if mono is None else mono
+            created = now_created if created is None else created
+        log._emit_level(msg, level, module=module, mono=mono, created=created)
     else:
         log(msg)
 
@@ -798,7 +840,10 @@ class Recorder:
             current = (proc is not self._killed_proc) and (self._proc is None or proc is self._proc)
             if kind == "log":
                 if len(rest) >= 2 and isinstance(rest[0], int):
-                    _write_log(self.log, rest[1], rest[0])
+                    extra = {}
+                    if len(rest) >= 5:
+                        extra = {"mono": rest[2], "created": rest[3], "module": rest[4]}
+                    _write_log(self.log, rest[1], rest[0], **extra)
                 else:
                     self.log(rest[0])
             elif kind == "heartbeat":
@@ -1046,8 +1091,12 @@ class PanelServer:
             if kind == "installed":
                 self.log(detail)
             elif kind == "log":
-                levelno, text = detail
-                _write_log(self.log, text, levelno)
+                if len(detail) >= 5:
+                    levelno, text, mono, created, module = detail[:5]
+                    _write_log(self.log, text, levelno, mono=mono, created=created, module=module)
+                else:
+                    levelno, text = detail
+                    _write_log(self.log, text, levelno)
             else:
                 problem = kind, detail
         if problem is None:

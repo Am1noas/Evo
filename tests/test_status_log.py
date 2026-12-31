@@ -603,6 +603,7 @@ class StatusLogTest(unittest.TestCase):
         handler.setFormatter(evo_app._EvoFormatter())
         logger.addHandler(handler)
         for level in ("INFO", "WARN", "ERROR"):
+            short = {"INFO": "I", "WARN": "W", "ERROR": "E"}[level]
             cfg = self.cfg | {"level": level}
             self.tracker = StatusTracker(self.logs.append, config=cfg)
             self.frame("xp")
@@ -611,9 +612,10 @@ class StatusLogTest(unittest.TestCase):
                 self.tracker = StatusTracker(log, config=cfg)
                 self.frame("xp")
                 self.assertRegex(stream.getvalue().splitlines()[-1],
-                                 rf"^\d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d \[{level}\] 在局外（识别到：经验值页）$")
+                                 rf"^\[\d+\.\d{{3}} \d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{{3}}\] "
+                                 rf"\[{short}\|status_log\] 在局外（识别到：经验值页）$")
         raw = stream.getvalue()
-        self.assertIn("[ERROR] 在局外", raw.splitlines()[-1])
+        self.assertIn("[E|status_log] 在局外", raw.splitlines()[-1])
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "evo.log"
             path.write_text(raw, encoding="utf-8")
@@ -631,7 +633,11 @@ class StatusLogTest(unittest.TestCase):
 
         with mock.patch("live_collect.collect", side_effect=collect):
             evo_app.collect_process(None, queue)
-        self.assertEqual(queue.get_nowait(), ("log", logging.WARNING, "在局外（识别到：大厅）"))
+        item = queue.get_nowait()
+        self.assertEqual(item[:3], ("log", logging.WARNING, "在局外（识别到：大厅）"))
+        self.assertIsInstance(item[3], float)
+        self.assertIsInstance(item[4], float)
+        self.assertEqual(item[5], "status_log")
         self.assertTrue(queue.empty())
 
     def test_idle_and_black_screen_pause_and_resume(self):

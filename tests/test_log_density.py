@@ -335,11 +335,11 @@ class LogDensityTest(unittest.TestCase):
         emit("⚠ 对局中意外加载识别模型（用时 150 毫秒）")
 
         self.assertEqual(len(records), 3, records)
-        self.assertIn("[WARN] [10:00:00] 第 1 局（编号 9）", records[0])
+        self.assertIn("[W|test_log_density] [10:00:00] 第 1 局（编号 9）", records[0])
         self.assertIn("\n           ⚠ 名次没读出来", records[0])
-        self.assertIn("[WARN] [10:01:00] 对局中：倒地判定异常抖动", records[1])
+        self.assertIn("[W|test_log_density] [10:01:00] 对局中：倒地判定异常抖动", records[1])
         self.assertNotIn("⚠ ", records[1])
-        self.assertIn("[WARN] 对局中意外加载识别模型（用时 150 毫秒）", records[2])
+        self.assertIn("[W|test_log_density] 对局中意外加载识别模型（用时 150 毫秒）", records[2])
         self.assertNotIn("⚠ ", records[2])
 
     def test_match_meter_commit_round_preserves_non_summary_match_and_lazy_id(self):

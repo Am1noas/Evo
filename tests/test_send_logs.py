@@ -227,14 +227,17 @@ def layout_checks(info):
         original = {}
         expected = {}
         for module in ("evo", "packs"):
-            ms = ".123" if module == "packs" else ""
+            ms = ".123" if module == "packs" else ".000"
+            source_module = "pack_watcher" if module == "packs" else "live_collect"
             for suffix in ("", ".1"):
                 name = f"{module}.log{suffix}"
-                raw = (f"2026-12-17 08:00:00{ms} 之前\r\n"
-                       f"2026-12-17 08:00:01{ms} 最新\r\n  C:\\Users\\测试用户名\\file.py\r\n")
+                raw = (f"[25680.000 2026-12-17 08:00:00{ms}] [I|{source_module}] 之前\r\n"
+                       f"[25680.100 2026-12-17 08:00:01{ms}] [I|{source_module}] 最新\r\n"
+                       "  C:\\Users\\测试用户名\\file.py\r\n")
                 original[name] = raw.encode()
-                expected[name] = (f"2026-12-17 08:00:00{ms} 之前\r\n"
-                                  f"2026-12-17 08:00:01{ms} 最新\r\n  C:\\Users\\***\\file.py\r\n").encode()
+                expected[name] = (f"[25680.000 2026-12-17 08:00:00{ms}] [I|{source_module}] 之前\r\n"
+                                  f"[25680.100 2026-12-17 08:00:01{ms}] [I|{source_module}] 最新\r\n"
+                                  "  C:\\Users\\***\\file.py\r\n").encode()
                 (root / name).write_bytes(original[name])
         obs = root / "obs-studio"
         native = "2026-12-17 08:00:00 开始\n2026-12-17 08:00:01 结束\n".encode()
@@ -321,7 +324,7 @@ def snapshot_checks(info):
 
         previous = send_logs.content_fingerprint([evo], [])
         with evo.open("a", encoding="utf-8") as stream:
-            stream.write("2026-12-02 00:00:03 [WARN] 发送日志：打包出错（权限不足）\n")
+            stream.write("[25680.199 2026-12-02 00:00:03.000] [W|test_send_logs] 发送日志：打包出错（权限不足）\n")
         out["发送失败是新诊断信息，不复用之前的短码"] = previous != send_logs.content_fingerprint([evo], [])
         evo.write_bytes(b"x\n" + b"y" * 31 + b"\n")
         with mock.patch.object(send_logs, "MAX_LOG_BYTES", 32):

@@ -853,20 +853,26 @@ def pack_log_rotation_checks(out, folder):
         return real_replace(self, target)
 
     with patch.object(pack_watcher, "PACK_LOG_MAX_BYTES", 1), \
+         patch.object(pack_watcher.time, "monotonic", side_effect=[100.0, 100.345]), \
          patch.object(Path, "replace", lock_active):
         pack_watcher._append_pack_log(log_path, now, "当前消息1")
         pack_watcher._append_pack_log(log_path, later, "当前消息2")
     out["Windows 锁住活动日志轮转时仍追加当前消息且不误删旧归档（含毫秒时间戳）"] = (
         log_path.read_text(encoding="utf-8").splitlines() == [
-            "原日志", "2026-12-02 20:00:00.000 [INFO] 当前消息1", "2026-12-02 20:00:00.345 [INFO] 当前消息2",
+            "原日志",
+            "[100.000 2026-12-02 20:00:00.000] [I|pack_watcher] 当前消息1",
+            "[100.345 2026-12-02 20:00:00.345] [I|pack_watcher] 当前消息2",
         ]
         and all(log_path.with_name(f"{log_path.name}.{idx}").read_text(encoding="utf-8") == f"旧归档{idx}\n"
                 for idx in (1, 2, 3)))
 
-    with patch.object(pack_watcher, "PACK_LOG_MAX_BYTES", 1):
+    with patch.object(pack_watcher, "PACK_LOG_MAX_BYTES", 1), \
+         patch.object(pack_watcher.time, "monotonic", return_value=101.0):
         pack_watcher._append_pack_log(log_path, later, "轮转后消息")
     out["活动日志解锁后按顺序轮转，保留最近三份归档"] = (
-        log_path.read_text(encoding="utf-8").splitlines() == ["2026-12-02 20:00:00.345 [INFO] 轮转后消息"]
+        log_path.read_text(encoding="utf-8").splitlines() == [
+            "[101.000 2026-12-02 20:00:00.345] [I|pack_watcher] 轮转后消息",
+        ]
         and "当前消息2" in log_path.with_name(f"{log_path.name}.1").read_text(encoding="utf-8")
         and log_path.with_name(f"{log_path.name}.2").read_text(encoding="utf-8") == "旧归档1\n"
         and log_path.with_name(f"{log_path.name}.3").read_text(encoding="utf-8") == "旧归档2\n"
@@ -907,7 +913,7 @@ def account_resolve_error_checks(out, folder):
             and len(rows) == 1
             and tuple(rows[0]) == (expected_at, "FirstPlayer", None, 1, "confirmed")
             and watcher.receipt_info is None
-            and "[WARN] 解析开箱账号失败：database is locked" in log_text)
+            and "[W|pack_watcher] 解析开箱账号失败：database is locked" in log_text)
 
     # 次批账号解析失败不串号 不沿用上一批的 account_id 玩家名或时间戳
     second_log = folder / "resolve-second-packs.log"

@@ -1,6 +1,7 @@
 """把实战采集的开箱帧接到状态机、流水、凭证和独立日志。"""
 
 import sqlite3
+import time
 from datetime import datetime
 from pathlib import Path
 from threading import Lock
@@ -15,9 +16,11 @@ from storage import APP_VERSION
 PACK_LOG_MAX_BYTES = 1_000_000
 PACK_LOG_BACKUPS = 3
 _PACK_LOG_LOCK = Lock()
+_PACK_MODULE = Path(__file__).stem
+_PACK_LEVELS = {"DEBUG": "D", "INFO": "I", "WARN": "W", "WARNING": "W", "ERROR": "E", "CRITICAL": "E"}
 
 
-def _append_pack_log(path, now, message, level="INFO"):
+def _append_pack_log(path, now, message, level="INFO", *, mono=None):
     """把开箱日志单独追加写入 logs/packs.log，按 1 MB 轮转且不长期占着文件句柄。"""
     path = Path(path)
     with _PACK_LOG_LOCK:
@@ -41,8 +44,11 @@ def _append_pack_log(path, now, message, level="INFO"):
             except OSError:
                 # Windows 上跟读日志的程序可能拦住改名，继续追加到当前文件。
                 pass
+            level_code = _PACK_LEVELS.get(str(level).upper(), "I")
+            mono_value = time.monotonic() if mono is None else mono
+            wall = f"{now:%Y-%m-%d %H:%M:%S}.{now.microsecond // 1000:03d}"
             with path.open("a", encoding="utf-8") as handle:
-                handle.write(f"{now:%Y-%m-%d %H:%M:%S}.{now.microsecond // 1000:03d} [{level}] {message}\n")
+                handle.write(f"[{mono_value:.3f} {wall}] [{level_code}|{_PACK_MODULE}] {message}\n")
         except OSError:
             pass
 

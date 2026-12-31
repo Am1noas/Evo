@@ -25,6 +25,7 @@ import ctypes
 import logging
 import os
 import subprocess
+import time
 import webbrowser
 import winreg
 from pathlib import Path
@@ -315,7 +316,12 @@ class _WindowLogHandler(logging.Handler):
 
     def emit(self, record):
         try:
-            self.queue.put(("log", (record.levelno, self.format(record))))
+            mono = getattr(record, "evo_mono", None)
+            if mono is None:
+                mono = time.monotonic()
+            created = getattr(record, "evo_created", record.created)
+            module = getattr(record, "evo_module", None) or getattr(record, "module", None) or "evo"
+            self.queue.put(("log", (record.levelno, self.format(record), mono, created, module)))
         except Exception:  # noqa: BLE001 窗口日志转发失败不能阻断界面交互
             pass
 
