@@ -215,14 +215,15 @@ class LineReader:
         if (padded_width > _RAPIDOCR_MAX_SIDE
                 and int(padded_height * (_RAPIDOCR_MAX_SIDE / padded_width)) <= 16):
             return []
-        prepared = cv2.resize(image, (scaled_width, target),
-                              interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
-        prepared = cv2.copyMakeBorder(prepared, vertical, vertical, horizontal, horizontal, cv2.BORDER_CONSTANT)
-        gray = cv2.cvtColor(prepared, cv2.COLOR_BGR2GRAY)
+        resized = cv2.resize(image, (scaled_width, target),
+                             interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
+        gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
         previous = self.cache.get(name)
         if (previous is not None and gray.shape == previous[0].shape
-                and cv2.mean(cv2.absdiff(gray, previous[0]))[0] < self.rules["cache_diff"]):
+                and float(np.mean(cv2.absdiff(gray, previous[0]) > self.rules["cache_level"]))
+                <= self.rules["cache_share"]):
             return previous[1]
+        prepared = cv2.copyMakeBorder(resized, vertical, vertical, horizontal, horizontal, cv2.BORDER_CONSTANT)
         if self.engine is None:
             self.engine = ocr.LazyEngine(ocr.SMALL_CROP_PARAMS)
         try:

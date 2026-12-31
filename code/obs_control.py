@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+import highlights
 import recorder
 from evo_log import EVO_LOGI
 
@@ -74,7 +75,7 @@ def same_source(path, original):
         return False
 
 
-def remux(ffmpeg, source, out, extra=(), *, original=None):
+def remux(ffmpeg, source, out, extra=(), *, original=None, faststart=True):
     """正常停录与崩溃补拼共用。只换封装，成片能读出时长后才在同目录改名。"""
     part = out.with_name(f".evo-{uuid.uuid4().hex}.part")
     queued = time.monotonic()
@@ -84,9 +85,10 @@ def remux(ffmpeg, source, out, extra=(), *, original=None):
             start = time.monotonic()
             if not same_source(source, original):
                 raise ValueError("排队期间原文件已变化")
+            movflags = ("-movflags", "+faststart") if faststart else ()
             code, err = recorder.run_ffmpeg(ffmpeg, [
                 "-n", "-loglevel", "error", "-i", str(source), "-map", "0:v", "-map", "0:a?",
-                "-c", "copy", *extra, "-movflags", "+faststart", "-f", "mp4", str(part)], timeout=1800)
+                "-c", "copy", *extra, *movflags, "-f", "mp4", str(part)], timeout=1800)
             EVO_LOGI("obs_control", f"录像：转 MP4 排队 {start - queued:.2f} 秒，处理 {time.monotonic() - start:.2f} 秒（{source.name}）")
             if code != 0:
                 raise ValueError(((err or "").strip().splitlines() or [code])[-1])
@@ -650,6 +652,7 @@ class ObsRecording:
         self.lost_path = None  # 那时 OBS 交出的文件（停下的事件里带着）：一局结束时照常收进 Evo（用户 11-29 定的）
         self._next_status = 0.0
         self._recording_requested_ts = None
+        self._stopped_result = None
 
     def start(self, apex_pid=None):
         """让 OBS 开始录，记下 OBS 开始录的时刻（事件都从这一刻算）。录不了抛 recorder.RecordingUnavailable。"""
@@ -861,11 +864,16 @@ class ObsRecording:
                 return None
             time.sleep(min(self.FIND_POLL_SECONDS, left))
 
+    def stop_recording(self):
+        """仅停录并缓存原文件路径与结束时间，供赛后错峰先停尾帧再延后转封装。"""
+        if self._stopped_result is None:
+            self._stopped_result = (self._stop(), datetime.now())
+        return self._stopped_result
+
     def finish(self, info=None):
         """让 OBS 停下，把它录的文件原样转成 MP4 存进 Evo 的保存位置、写 .json，删掉 OBS 那边的原文件。
         返回 MP4 的路径；没录到、转不成返回 None（转不成时原文件留在 OBS 那边）。"""
-        raw = self._stop()
-        ended = datetime.now()
+        raw, ended = self.stop_recording()
         source = self._resolve_output(raw)
         if source is None or not source.is_file():
             EVO_LOGI("obs_control", "录像：OBS 没有交出录好的文件" + (f"（{raw}）" if raw else ""))
@@ -884,7 +892,10 @@ class ObsRecording:
         folder = self.out_dir / self.started.strftime("%Y-%m")
         folder.mkdir(parents=True, exist_ok=True)
         out = folder / f"{self.started:%Y-%m-%d_%H%M%S}{'_' + label if label else ''}.mp4"
-        out, duration = remux(self.ffmpeg, source, out, self.remux_extra(), original=original)
+        # 此处有意为之 仅高光临时母片剪后即删 跳过 faststart 省去二次整文件读写 尾部 moov 可直接跳转读取
+        faststart = info.get(highlights.MODE_KEY) != "highlights"
+        out, duration = remux(self.ffmpeg, source, out, self.remux_extra(),
+                              original=original, faststart=faststart)
         if out is None:
             return None
         size_mb = out.stat().st_size / 2 ** 20
