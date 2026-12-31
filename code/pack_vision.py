@@ -24,6 +24,7 @@ from pack_ocr import (
     fingerprint,
     load_packs_config as load_packs_config,
     matches_hold_label,
+    normalize_hdr_frame,
     trim_line,
     white_pixels,
 )
@@ -42,6 +43,7 @@ def find_button(frame):
     """用白色或悬停时的橙色边框定位开启按钮。"""
     if not frame.size:
         return None
+    frame = normalize_hdr_frame(frame)
     cfg = load_packs_config()
     rules, colors = cfg["button"], cfg["colors"]
     height, width = frame.shape[:2]
@@ -736,6 +738,7 @@ class PackScreenDetector:
         self.reader.release_if_idle()
         if frame is None or min(frame.shape[:2]) < self.cfg["frame"]["min_side"]:
             return Screen("other")
+        frame = normalize_hdr_frame(frame)
         size = frame.shape[1], frame.shape[0]
         if size != self._last_frame_size:
             self._last_single_anchor = None

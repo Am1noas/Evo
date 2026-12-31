@@ -17,8 +17,8 @@ import ocr
 import paths
 import storage
 from pack_heirloom import has_heirloom
-from pack_ocr import LineReader, Screen, compact_text, load_packs_config
-from pack_rewards import read_reward_currency, reward_lines
+from pack_ocr import LineReader, Screen, compact_text, load_packs_config, normalize_hdr_frame
+from pack_rewards import GRID_SEARCH, read_reward_currency, reward_grid, reward_lines
 from pack_vision import PackScreenDetector, find_button
 from pack_watcher import PackWatcher
 from ui_calibration.geometry import image_to_normalized, normalized_to_image
@@ -568,6 +568,110 @@ def thin_crop_safety_checks(out, folder):
         rows == [(1, "稀有", "confirmed")] and not logs)
 
 
+def hdr_and_six_row_checks(out):
+    # 3440×1440 未映射 HDR 发灰合成帧：黑位 50、纯白 179、实测蓝色箱名 HSV=(106,86,84)、衰减橙边与暗底边
+    hdr = np.full((1440, 3440, 3), 50, dtype=np.uint8)
+    for x in range(90, 420, 12):
+        hdr[76:124, x:x + 4] = (179, 179, 179)
+    hdr[1200:1204, 1712:2180] = (56, 75, 139)
+    hdr[1316:1320, 1740:2152] = (83, 82, 91)
+    hdr[1242:1272, 1910:2070] = (179, 179, 179)
+    hdr[1116:1132, 1870:2020] = (179, 179, 179)
+    blue_hdr = tuple(int(v) for v in cv2.cvtColor(np.uint8([[[106, 86, 84]]]), cv2.COLOR_HSV2BGR)[0, 0])
+    hdr[1078:1098, 1890:2010] = blue_hdr
+
+    hdr_btn = find_button(hdr)
+    out["未映射 HDR 发灰帧上 find_button 恢复衰减橙边悬停识别"] = (
+        hdr_btn is not None and hdr_btn.orange
+        and abs(hdr_btn.top - 1200) <= 2 and abs(hdr_btn.bottom - 1316) <= 2)
+
+    detector = PackScreenDetector(Mock())
+    ocr_map = {
+        "open-button": "",
+        "hold-button": "按住打开",
+        "upgrade": "升级10个",
+        "type": "稀有",
+    }
+    with (patch.object(detector.reader, "read_suffixes", return_value=["开启组合包"]),
+          patch.object(detector.reader, "read", side_effect=lambda name, *_a, **_kw: ocr_map.get(name, ""))):
+        detected = detector.read(hdr)
+    out["未映射 HDR 发灰帧经 PackScreenDetector.read 同步恢复标题、蓝箱型、长按橙边与数量"] = (
+        detected == Screen("chooser", 10, "稀有", holding=True)
+        and "pack_title" in detector.last_discovered_rois
+        and "pack_type" in detector.last_discovered_rois)
+
+    # 校验 HDR LUT 映射后纯白、蓝/金/红箱型颜色全部落回既有 SDR 阈值
+    hdr_mapped = normalize_hdr_frame(hdr)
+    cfg_colors = load_packs_config()["colors"]
+    gold_hdr = tuple(int(round(50 + ((c / 255.0) ** 2.2) * (179 - 50))) for c in (30, 185, 225))
+    red_hdr = tuple(int(round(50 + ((c / 255.0) ** 2.2) * (179 - 50))) for c in (45, 50, 215))
+    palette = np.full((600, 800, 3), 50, dtype=np.uint8)
+    palette[20:120, 20:120] = (179, 179, 179)
+    palette[20:120, 140:240] = blue_hdr
+    palette[20:120, 260:360] = gold_hdr
+    palette[20:120, 380:480] = red_hdr
+    mapped_palette = normalize_hdr_frame(palette)
+    hsv_palette = cv2.cvtColor(mapped_palette, cv2.COLOR_BGR2HSV)
+    out["HDR 归一化后纯白恢复至 >=250 且蓝/金/红箱型全部落入既有 HSV 阈值"] = (
+        hdr_mapped is not hdr
+        and int(mapped_palette[50, 50, 0]) >= 250
+        and cv2.inRange(hsv_palette[50:60, 170:180], tuple(cfg_colors["blue_purple"][0]),
+                        tuple(cfg_colors["blue_purple"][1])).all()
+        and cv2.inRange(hsv_palette[50:60, 290:300], tuple(cfg_colors["gold"][0]),
+                        tuple(cfg_colors["gold"][1])).all()
+        and cv2.inRange(hsv_palette[50:60, 410:420], tuple(cfg_colors["red"][0]),
+                        tuple(cfg_colors["red"][1])).all())
+
+    # 正常 SDR、极暗黑屏、高亮 SDR 与纯灰帧必须零拷贝原样透传
+    sdr_normal = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    sdr_normal[:540, :] = 12
+    sdr_normal[540:, :960] = 120
+    sdr_normal[540:, 960:] = 248
+    dark_cutscene = np.full((1080, 1920, 3), 12, dtype=np.uint8)
+    dark_cutscene[:100, :100] = 40
+    bright_sdr = np.full((1080, 1920, 3), 48, dtype=np.uint8)
+    bright_sdr[:200, :] = 245
+    flat_gray = np.full((1080, 1920, 3), 60, dtype=np.uint8)
+    out["正常 SDR 帧、暗场黑屏帧与纯灰帧经 HDR 门控直接零拷贝原样返回"] = (
+        normalize_hdr_frame(sdr_normal) is sdr_normal
+        and normalize_hdr_frame(dark_cutscene) is dark_cutscene
+        and normalize_hdr_frame(bright_sdr) is bright_sdr
+        and normalize_hdr_frame(flat_gray) is flat_gray
+        and normalize_hdr_frame(hdr_mapped) is hdr_mapped)
+
+    # 10 连开 6 行 30 格批量奖励合成帧（1920×1080）：第 6 行底边约 y=816，货币行位于其下方 y=828~900
+    six_row = BLACK[:1080, :1920].copy()
+    for row_idx in range(6):
+        y = 160 + row_idx * 112
+        for col_idx in range(5):
+            x = 60 + col_idx * 115
+            cv2.rectangle(six_row, (x, y), (x + 98, y + 96), (255, 255, 255), 2)
+    search_top = round(GRID_SEARCH[1] * 1080)
+    search_bottom = round(GRID_SEARCH[3] * 1080)
+    grid_area = six_row[search_top:search_bottom, :960]
+    found_grid = reward_grid(grid_area)
+    grid_bottom = search_top + found_grid[1] + found_grid[3] if found_grid is not None else 0
+    out["10 连开 6 行 30 格奖励图由 reward_grid 完整框出全部 6 行"] = (
+        found_grid is not None and grid_bottom >= 810 and found_grid[3] >= 640)
+
+    batch_detector = PackScreenDetector(Mock())
+    currency_called_y = []
+
+    def fake_currency(area, _reader, *_a, **_kw):
+        return 15 if area.size else None
+
+    with (patch.object(batch_detector, "scores", return_value={"batch": 0}),
+          patch.object(batch_detector, "_title", return_value="other"),
+          patch("pack_vision.read_reward_currency", side_effect=fake_currency)):
+        rois = batch_detector._batch_layout(six_row, (0, 0, 1920, 1080))
+        if "pack_reward_currency" in rois:
+            currency_called_y.append(rois["pack_reward_currency"][1])
+    out["6 行批量奖励经 _batch_layout 将货币框落在第 6 行下方货币区"] = (
+        "pack_reward_grid" in rois and "pack_reward_currency" in rois
+        and rois["pack_reward_grid"][1] + rois["pack_reward_grid"][3] >= 812
+        and bool(currency_called_y) and 812 <= currency_called_y[0] <= 845)
+
+
 def main():
     print("开箱视觉、单行 OCR 和传家宝识别")
     out = {}
@@ -579,6 +683,7 @@ def main():
     currency_checks(out)
     reward_calibration_checks(out)
     thin_crop_safety_checks(out, folder)
+    hdr_and_six_row_checks(out)
     real_sample_checks(out)
     real_reward_checks(out)
     real_video_checks(out, folder)

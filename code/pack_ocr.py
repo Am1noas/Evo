@@ -5,7 +5,7 @@ import math
 import unicodedata
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from functools import cache
+from functools import cache, lru_cache
 
 import cv2
 import numpy as np
@@ -14,6 +14,45 @@ import ocr
 from paths import CONFIG_DIR
 
 _RAPIDOCR_MAX_SIDE = 2000
+_HDR_LOW_MIN = 20
+_HDR_BLACK_MIN = 30
+_HDR_WHITE_MAX = 200
+_HDR_PEAK_MAX = 210
+_HDR_MIN_SPAN = 20
+_HDR_MAX_SPAN = 165
+_HDR_DEFAULT_WHITE = 179
+_HDR_GAMMA = 0.40
+
+
+@lru_cache(maxsize=64)
+def _hdr_lut(black, white):
+    x = np.arange(256, dtype=np.float32)
+    t = np.clip((x - black) / max(1.0, float(white - black)), 0.0, 1.0)
+    return np.clip(np.round((t ** _HDR_GAMMA) * 255.0), 0, 255).astype(np.uint8)
+
+
+def normalize_hdr_frame(frame):
+    """按需检测未色调映射的 HDR 发灰帧并执行非线性 LUT 归一化，正常 SDR 帧零拷贝原样返回。"""
+    if frame is None or not frame.size or frame.ndim != 3 or frame.dtype != np.uint8:
+        return frame
+    height, width = frame.shape[:2]
+    step = max(1, min(height, width) // 48)
+    counts = np.bincount(frame[::step, ::step].ravel(), minlength=256)
+    total = int(counts.sum())
+    if not total:
+        return frame
+    cdf = np.cumsum(counts)
+    p1 = int(np.searchsorted(cdf, total * 0.01))
+    p5 = int(np.searchsorted(cdf, total * 0.05))
+    p99_5 = int(np.searchsorted(cdf, total * 0.995))
+    peak = int(np.flatnonzero(counts)[-1])
+    if (p1 < _HDR_LOW_MIN or p5 < _HDR_BLACK_MIN
+            or p99_5 > _HDR_WHITE_MAX or peak > _HDR_PEAK_MAX
+            or peak - p5 < _HDR_MIN_SPAN or p99_5 - p5 > _HDR_MAX_SPAN):
+        return frame
+    # 此处有意为之 稀疏界面帧 p99_5 偏低时按峰值与实测白点下限兜底 避免过度拉伸中灰
+    white = p99_5 if p99_5 >= 160 else max(peak, _HDR_DEFAULT_WHITE)
+    return cv2.LUT(frame, _hdr_lut(p5, white))
 
 
 @cache
