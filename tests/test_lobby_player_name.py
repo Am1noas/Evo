@@ -25,8 +25,7 @@ import storage
 class PlayerNameAuthorityTests(unittest.TestCase):
     def setUp(self):
         self.conn = storage.connect(":memory:")
-        self.logs = []
-        self.post = PostMatch(self.conn, log=self.logs.append)
+        self.post = PostMatch(self.conn)
         self.t0 = datetime(2026, 12, 20, 20, 0, 0)
 
     def tearDown(self):
@@ -79,8 +78,7 @@ class PlayerNameAuthorityTests(unittest.TestCase):
 class LobbyNameDecoupleTests(unittest.TestCase):
     def setUp(self):
         self.conn = storage.connect(":memory:")
-        self.logs = []
-        self.post = PostMatch(self.conn, log=self.logs.append)
+        self.post = PostMatch(self.conn)
         self.t0 = datetime(2026, 12, 20, 21, 0, 0)
 
     def tearDown(self):
@@ -95,7 +93,7 @@ class LobbyNameDecoupleTests(unittest.TestCase):
             cfg={"give_up_blank_reads": 2, "max_reads": 6, "language": "zh-CN"},
             read=lambda _frame, **_kw: dict(blank_with_name),
         )
-        watcher = lobby.LobbyWatcher(reader, self.post, self.conn, self.logs.append)
+        watcher = lobby.LobbyWatcher(reader, self.post, self.conn)
 
         # 第 1 帧仅缓存 未达到 2 帧防抖不上报
         watcher.update("lobby", "frame", self.t0)
@@ -116,7 +114,7 @@ class LobbyNameDecoupleTests(unittest.TestCase):
             cfg={"give_up_blank_reads": 2, "max_reads": 6, "language": "zh-CN"},
             read=lambda _frame, **_kw: next(readings),
         )
-        watcher = lobby.LobbyWatcher(reader, self.post, self.conn, self.logs.append)
+        watcher = lobby.LobbyWatcher(reader, self.post, self.conn)
 
         watcher.update("lobby", "frame", self.t0)
         watcher.update("lobby", "frame", self.t0 + timedelta(seconds=1))
@@ -140,7 +138,7 @@ class LobbyNameDecoupleTests(unittest.TestCase):
             cfg={"give_up_blank_reads": 2, "max_reads": 4, "language": "zh-CN"},
             read=lambda _frame, **_kw: dict(partial),
         )
-        watcher = lobby.LobbyWatcher(reader, self.post, self.conn, self.logs.append)
+        watcher = lobby.LobbyWatcher(reader, self.post, self.conn)
 
         for i in range(4):
             watcher.update("lobby", "frame", self.t0 + timedelta(seconds=10 + i))
@@ -166,7 +164,7 @@ class LobbyNameDecoupleTests(unittest.TestCase):
             cfg={"give_up_blank_reads": 2, "max_reads": 6, "language": "zh-CN"},
             read=lambda _frame, **_kw: dict(good),
         )
-        watcher = lobby.LobbyWatcher(reader, self.post, self.conn, self.logs.append)
+        watcher = lobby.LobbyWatcher(reader, self.post, self.conn)
 
         with patch("lobby.storage.save_lobby") as save_lobby, patch("calibration.calibrate"):
             watcher.update("lobby", "frame", self.t0)
@@ -175,6 +173,95 @@ class LobbyNameDecoupleTests(unittest.TestCase):
         self.assertEqual(calls, [("Komaeda307", "大厅")])
         self.assertEqual(watcher.saved, 1)
         self.assertEqual(save_lobby.call_args[0][1]["player_name"], "Komaeda307")
+
+    def test_non_ranked_calibrated_rois_reports_name_when_official_empty(self):
+        empty = {
+            "tier": None, "division": None, "progress": None, "score": None,
+            "name": None, "text_division": None, "emblem": None,
+        }
+        calibrated_name = {**empty, "name": "Komaeda307"}
+        rois = {"lobby_name": (10, 20, 120, 30)}
+        reader = SimpleNamespace(
+            cfg={"give_up_blank_reads": 2, "max_reads": 6, "language": "zh-CN"},
+            read=lambda _frame, field_rois=None: dict(calibrated_name if field_rois else empty),
+        )
+        watcher = lobby.LobbyWatcher(reader, self.post, self.conn, self.logs.append)
+
+        watcher.update("lobby", "frame", self.t0, field_rois=rois)
+        self.assertIsNone(self.post.player_name)
+        self.assertFalse(watcher.done)
+
+        watcher.update("lobby", "frame", self.t0 + timedelta(seconds=1), field_rois=rois)
+        self.assertEqual(self.post.player_name, "Komaeda307")
+        self.assertTrue(watcher.done)
+        self.assertEqual(watcher.saved, 0)
+        self.assertFalse(watcher.calibrated)
+
+    def test_ranked_calibrated_partial_frames_do_not_give_up_and_later_save(self):
+        empty = {
+            "tier": None, "division": None, "progress": None, "score": None,
+            "name": None, "text_division": None, "emblem": None,
+        }
+        partial = {
+            "tier": "白金", "division": "IV", "progress": None, "score": None,
+            "name": "Komaeda307", "text_division": "IV", "emblem": "IV",
+        }
+        full = {
+            "tier": "白金", "division": "IV", "progress": 142, "score": 9142,
+            "name": "Komaeda307", "text_division": "IV", "emblem": "IV",
+        }
+        calibrated_seq = iter([partial, partial, full, full])
+        rois = {"lobby_panel": (1, 2, 3, 4), "lobby_name": (10, 20, 120, 30)}
+        reader = SimpleNamespace(
+            cfg={"give_up_blank_reads": 2, "max_reads": 6, "language": "zh-CN"},
+            read=lambda _frame, field_rois=None: dict(next(calibrated_seq) if field_rois else empty),
+        )
+        watcher = lobby.LobbyWatcher(reader, self.post, self.conn, self.logs.append)
+
+        with patch("lobby.storage.save_lobby") as save_lobby, patch("calibration.calibrate"):
+            watcher.update("lobby", "frame", self.t0, field_rois=rois)
+            watcher.update("lobby", "frame", self.t0 + timedelta(seconds=1), field_rois=rois)
+            self.assertFalse(watcher.done)
+            self.assertEqual(watcher.blank, 0)
+            self.assertEqual(self.post.player_name, "Komaeda307")
+            self.assertFalse(watcher.calibrated)
+
+            watcher.update("lobby", "frame", self.t0 + timedelta(seconds=2), field_rois=rois)
+            watcher.update("lobby", "frame", self.t0 + timedelta(seconds=3), field_rois=rois)
+
+        self.assertTrue(watcher.done)
+        self.assertEqual(watcher.saved, 1)
+        self.assertTrue(watcher.calibrated)
+        self.assertEqual(save_lobby.call_args[0][1]["player_name"], "Komaeda307")
+        self.assertEqual(save_lobby.call_args[0][1]["score"], 9142)
+
+    def test_complementary_official_and_calibrated_reads_merge_without_marking_calibrated(self):
+        only_name = {
+            "tier": None, "division": None, "progress": None, "score": None,
+            "name": "Komaeda307", "text_division": None, "emblem": None,
+        }
+        only_tier = {
+            "tier": "钻石", "division": "II", "progress": None, "score": None,
+            "name": None, "text_division": "III", "emblem": "II",
+        }
+        rois = {"lobby_panel": (1, 2, 3, 4), "lobby_name": (10, 20, 120, 30)}
+
+        for user_regions in (False, True):
+            with self.subTest(user_regions=user_regions):
+                reader = SimpleNamespace(
+                    cfg={"give_up_blank_reads": 2, "max_reads": 6, "language": "zh-CN"},
+                    read=lambda _frame, field_rois=None: dict(only_tier if field_rois else only_name),
+                )
+                watcher = lobby.LobbyWatcher(reader, self.post, self.conn, self.logs.append)
+                watcher.user_regions = user_regions
+
+                merged = watcher._read("frame", rois)
+                self.assertEqual(merged["name"], "Komaeda307")
+                self.assertEqual(merged["tier"], "钻石")
+                self.assertEqual(merged["division"], "II")
+                self.assertEqual(merged["text_division"], "III")
+                self.assertEqual(merged["emblem"], "II")
+                self.assertFalse(watcher.calibrated)
 
 
 def main():
