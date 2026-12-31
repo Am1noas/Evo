@@ -81,10 +81,9 @@ class SummarySameRoundDedupTests(unittest.TestCase):
         self.run_dir = Path(self._tmp.name)
         self.conn = storage.connect(":memory:")
         self.addCleanup(self.conn.close)
-        self.logs = []
-        self.post = post_match.PostMatch(self.conn, log=self.logs.append)
+        self.post = post_match.PostMatch(self.conn)
         self.watcher = live_collect.SummaryWatcher(
-            None, {}, self.conn, self.post, self.run_dir, self.logs.append, 10.0
+            None, {}, self.conn, self.post, self.run_dir, 10.0
         )
         self.frame = np.zeros((40, 40, 3), dtype=np.uint8)
         self.t0 = datetime(2026, 12, 20, 21, 0, 0)
@@ -102,7 +101,7 @@ class SummarySameRoundDedupTests(unittest.TestCase):
             )
 
         rows = storage.all_matches(self.conn)
-        self.assertEqual(len(rows), 1, self.logs)
+        self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["match_id"], first_id)
         self.assertEqual(rows[0]["damage"], 208)
         self.assertEqual(self.post.match_id, first_id)
@@ -130,7 +129,7 @@ class SummarySameRoundDedupTests(unittest.TestCase):
             )
 
         rows = storage.all_matches(self.conn)
-        self.assertEqual(len(rows), 1, self.logs)
+        self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["match_id"], first_id)
         self.assertEqual(rows[0]["damage"], 208)
         self.assertEqual(self.post.match_id, first_id)
@@ -155,7 +154,7 @@ class SummarySameRoundDedupTests(unittest.TestCase):
             )
 
         rows = storage.all_matches(self.conn)
-        self.assertEqual(len(rows), 1, self.logs)
+        self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["match_id"], first_id)
         self.assertEqual(rows[0]["placement"], 8)
         self.assertEqual(rows[0]["damage"], 208)
@@ -178,7 +177,7 @@ class SummarySameRoundDedupTests(unittest.TestCase):
             )
 
         rows = storage.all_matches(self.conn)
-        self.assertEqual(len(rows), 2, self.logs)
+        self.assertEqual(len(rows), 2)
         by_id = {r["match_id"]: r for r in rows}
         self.assertEqual(by_id[first_id]["damage"], 208)
         second_id = self.post.match_id
@@ -207,7 +206,7 @@ class SummarySameRoundDedupTests(unittest.TestCase):
             )
 
         rows = storage.all_matches(self.conn)
-        self.assertEqual(len(rows), 2, self.logs)
+        self.assertEqual(len(rows), 2)
         by_id = {r["match_id"]: r for r in rows}
         self.assertEqual(by_id[first_id]["damage"], 208)
         second_id = self.post.match_id

@@ -58,7 +58,7 @@ class CalibrationContractTest(unittest.TestCase):
         })
         reading_ok = _lobby("2026-12-20 10:20:00", "白金", "IV", 80, 8580)
         storage.save_lobby(conn, reading_ok)
-        calibration.calibrate(conn, reading_ok, log=lambda *_: None)
+        calibration.calibrate(conn, reading_ok)
         row_null = storage.get_match(conn, mid_null)
         self.assertEqual(row_null["rp_delta"], 80)
         self.assertEqual(row_null["rp_source"], post_match.SOURCE_LOBBY)
@@ -66,7 +66,7 @@ class CalibrationContractTest(unittest.TestCase):
         # 当前大厅读数 score=NULL 时，calibrate 安全跳过差值计算与补分
         reading_null = _lobby("2026-12-20 10:25:00", None, None, None, None)
         storage.save_lobby(conn, reading_null)
-        calibration.calibrate(conn, reading_null, log=lambda *_: None)
+        calibration.calibrate(conn, reading_null)
 
         # 2. 手改 rp_delta（包含明确清空）时，_check_rp 兜底与 fix_rps 均不得覆写
         mid_rp_edited = storage.insert_match(conn, {
@@ -78,7 +78,7 @@ class CalibrationContractTest(unittest.TestCase):
         })
         reading_after_rp_edit = _lobby("2026-12-20 10:40:00", "白金", "IV", 140, 8640)
         # 先不入 lobby_readings 直接触发 _check_rp 兜底分支，再入库触发 fix_rps 路径
-        calibration.calibrate(conn, reading_after_rp_edit, log=lambda *_: None)
+        calibration.calibrate(conn, reading_after_rp_edit)
         self.assertIsNone(storage.get_match(conn, mid_rp_edited)["rp_delta"])
         self.assertEqual(
             [r for r in storage.readings_of(conn, mid_rp_edited, "rp_delta") if r["source"] == post_match.SOURCE_LOBBY],
@@ -115,7 +115,7 @@ class CalibrationContractTest(unittest.TestCase):
             "2026-12-20 10:50:00",
         )
         reading_after_stats = _lobby("2026-12-20 10:55:00", "白金", "IV", 230, 8730)
-        calibration.calibrate(conn, reading_after_stats, log=lambda *_: None)
+        calibration.calibrate(conn, reading_after_stats)
         row_stats = storage.get_match(conn, mid_stats_edited)
         self.assertEqual(row_stats["rp_delta"], 90)
         self.assertEqual(row_stats["rp_source"], post_match.SOURCE_LOBBY)
@@ -149,7 +149,7 @@ class CalibrationContractTest(unittest.TestCase):
         })
         reading_plat = _lobby("2026-12-20 11:25:00", "白金", "IV", 160, 8660)
         storage.save_lobby(conn, reading_plat)
-        calibration.calibrate(conn, reading_plat, log=lambda *_: None)
+        calibration.calibrate(conn, reading_plat)
         self.assertIsNone(storage.get_match(conn, mid_roundtrip)["rp_delta"])
 
         # 2. 大师（无小段大段）窗口：不得补写 RP
@@ -161,7 +161,7 @@ class CalibrationContractTest(unittest.TestCase):
         })
         reading_master = _lobby("2026-12-20 12:20:00", "大师", None, 16220, 16220)
         storage.save_lobby(conn, reading_master)
-        calibration.calibrate(conn, reading_master, log=lambda *_: None)
+        calibration.calibrate(conn, reading_master)
         self.assertIsNone(storage.get_match(conn, mid_master)["rp_delta"])
 
         # 3. 手改 rank_division 时，fix_misread_ranks 跳过覆写且不写修正 readings
