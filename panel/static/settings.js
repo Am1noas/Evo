@@ -255,8 +255,10 @@
       Array.from(list.children).forEach(function (row) {
         var box = row.querySelector("[name=visible]");
         var item = entries.get(box.dataset.path);
-        item.hidden = !box.checked;
-        main.appendChild(item);
+        if (item) {
+          item.hidden = !box.checked;
+          main.appendChild(item);
+        }
         row.querySelector('[data-move="-1"]').disabled = !row.previousElementSibling;
         row.querySelector('[data-move="1"]').disabled = !row.nextElementSibling;
       });

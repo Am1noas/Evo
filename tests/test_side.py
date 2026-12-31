@@ -246,7 +246,7 @@ def main():
         and len(re.findall(r'<a href="[^"]+"[^>]* hidden>', top_nav(fixed))) == len(keys) - 1
         and 'data-tip="设置" aria-current="page" hidden' not in fixed
         and 'data-tip="反馈"' in fixed and 'data-tip="设置"' in fixed
-        and "data-restore" in client.get("/settings").get_data(as_text=True))
+        and "data-restore>重置侧边栏</button>" in client.get("/settings").get_data(as_text=True))
     app_settings.set_value("sidebar_layout", {"order": ["stats", "old", "stats", []], "hidden": ["settings.page"]})
     out["旧配置补齐新增项，忽略未知、重复和固定项"] = panel_common.sidebar_layout() == (order, set())
     app_settings.set_value("sidebar_auto_seconds", 12)
