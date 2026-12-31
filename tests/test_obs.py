@@ -34,6 +34,7 @@ import time
 import wave
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
@@ -53,13 +54,15 @@ class FakeObs(threading.Thread):
     start："ok" 照常开始；"silent" 收下"开始录"但不开始、什么也不发（真的 OBS 设置窗口开着时就这样）；
     "fail" 开始了马上又停了（编码器开不了之类）。player_stops()：玩家在 OBS 里点了停止。"""
 
-    def __init__(self, password=PASSWORD, recording=False, output=None, ping=False, big=False, start="ok"):
+    def __init__(self, password=PASSWORD, recording=False, output=None, ping=False, big=False, start="ok",
+                 start_output=None, split_file=None):
         super().__init__(daemon=True)
         self.server = socket.socket()
         self.server.bind(("127.0.0.1", 0))
         self.server.listen(5)
         self.port = self.server.getsockname()[1]
         self.password, self.recording, self.output, self.ping, self.big = password, recording, output, ping, big
+        self.start_output, self.split_file = start_output, split_file
         self.requests, self.pongs = [], 0
         self.unmasked = False  # 收到过没加掩码的帧（客户端发的都要加）
         self.started_at = None
@@ -133,6 +136,11 @@ class FakeObs(threading.Thread):
     def event(self, conn, state, **data):
         self.send(conn, {"op": 5, "d": {"eventType": "RecordStateChanged", "eventIntent": 64, "eventData": data}})
 
+    def file_changed(self, new_path):
+        """OBS 开启自动分割文件时触发 RecordFileChanged 事件。"""
+        self.send(self.conn, {"op": 5, "d": {"eventType": "RecordFileChanged", "eventIntent": 64,
+                                             "eventData": {"newOutputPath": str(new_path)}}})
+
     def player_stops(self):
         """玩家在 OBS 里点了停止：OBS 停下，发"停了"的事件（带上录好的文件）。"""
         self.recording = False
@@ -186,7 +194,10 @@ class FakeObs(threading.Thread):
                         self.event(conn, state, outputActive=False, outputState="OBS_WEBSOCKET_OUTPUT_STOPPED", outputPath="")
                         continue
                     self.recording, self.started_at = True, time.time()
-                    self.event(conn, state, outputActive=True, outputState="OBS_WEBSOCKET_OUTPUT_STARTED")
+                    started_data = {"outputActive": True, "outputState": "OBS_WEBSOCKET_OUTPUT_STARTED"}
+                    if self.start_output is not None:
+                        started_data["outputPath"] = str(self.start_output)
+                    self.event(conn, state, **started_data)
                 elif kind == "StopRecord" and not self.recording:  # 真的 OBS：没在录时回 501
                     self.respond(conn, d, ok=False, code=501, comment="Recording is not active.")
                 elif kind == "StopRecord":
@@ -195,8 +206,15 @@ class FakeObs(threading.Thread):
                     self.respond(conn, d, {"outputPath": path})
                     self.event(conn, state, outputActive=False, outputState="OBS_WEBSOCKET_OUTPUT_STOPPED", outputPath=path)
                 elif kind == "GetProfileParameter":
+                    cat = d["requestData"].get("parameterCategory")
                     name = d["requestData"]["parameterName"]
-                    self.respond(conn, d, {"parameterValue": {"Mode": "Simple", "RecFormat2": "mkv"}.get(name)})
+                    if name == "SplitFile" and self.split_file is not None:
+                        if self.split_file == "error":
+                            self.respond(conn, d, ok=False, comment="Profile parameter unavailable")
+                        else:
+                            self.respond(conn, d, {"parameterValue": self.split_file.get(cat)})
+                    else:
+                        self.respond(conn, d, {"parameterValue": {"Mode": "Simple", "RecFormat2": "mkv"}.get(name)})
                 else:
                     self.respond(conn, d, ok=False, comment="Unknown request")
         except (ConnectionError, OSError, socket.timeout, ValueError, KeyError, AttributeError):
@@ -1061,6 +1079,204 @@ def panel_checks(tmp):
     return out
 
 
+def split_file_checks(tmp):
+    """OBS 开启自动分割文件（SplitFile）：分段收集、无损 concat 拼接、单段回退、失败保留、符号链接拒绝与设置页提示。"""
+    out = {}
+    obs_dir = tmp / "OBS 自动分割" / "O'Brien's 测试"
+    obs_dir.mkdir(parents=True)
+    evo_dir = (tmp / "Evo 拼接输出").resolve()
+
+    # 1. 多分段场景：start 记录 seg1，poll 期间收到 RecordFileChanged(seg2) 及重复事件，停录返回 seg2
+    seg1 = obs_dir / "2026-12-30 20-00-00_seg1.mkv"
+    seg2 = obs_dir / "2026-12-30 20-10-00_seg2.mkv"
+    seg1.write_bytes(b"segment-1-data")
+    seg2.write_bytes(b"segment-2-data")
+    captured_args = []
+    captured_list_text = []
+
+    def fake_ffmpeg(ffmpeg, args, timeout=1800):
+        captured_args.append(list(args))
+        if "-f" in args and "concat" in args:
+            list_path = Path(args[args.index("-i") + 1])
+            captured_list_text.append(list_path.read_text(encoding="utf-8"))
+        Path(args[-1]).write_bytes(b"concat-mp4-data")
+        return 0, ""
+
+    obs = FakeObs(output=seg2, start_output=seg1)
+    obs.start()
+    logs = []
+    try:
+        rec = obs_control.ObsRecording(
+            "ffmpeg.exe", recorder.Options(), evo_dir, log=logs.append,
+            settings={"recording_obs": {"port": obs.port, "password": PASSWORD}},
+        )
+        rec.STATUS_SECONDS = 0
+        rec.start()
+        obs.file_changed(seg2)
+        obs.file_changed(seg2)  # 重复事件应去重
+        time.sleep(0.1)
+        rec.poll()
+        remaining_fc = [e for e in rec.client.events if e.get("eventType") == "RecordFileChanged"]
+        with (mock.patch.object(recorder, "run_ffmpeg", fake_ffmpeg),
+              mock.patch.object(recorder, "mp4_duration", return_value=1200.5),
+              mock.patch.object(recorder, "black_video", return_value=None),
+              mock.patch.object(recorder, "make_thumbnail")):
+            mp4 = rec.finish({"mode": "排位", "legend": "恶灵"})
+    finally:
+        obs.close()
+
+    meta = json.loads(mp4.with_suffix(".json").read_text(encoding="utf-8")) if mp4 and mp4.with_suffix(".json").exists() else {}
+    args0 = captured_args[0] if captured_args else []
+    list_text = captured_list_text[0] if captured_list_text else ""
+    escaped_seg1 = seg1.as_posix().replace("'", "'\\''")
+    escaped_seg2 = seg2.as_posix().replace("'", "'\\''")
+    concat_idx = args0.index("-f") if "-f" in args0 else -1
+    out["多分段自动分割：按序去重收集 [seg1, seg2]，消费事件缓冲并走 ffmpeg concat 无损拼接，写 parts=2 并清理全部分段与临时列表"] = (
+        mp4 is not None and mp4.exists()
+        and remaining_fc == []
+        and getattr(rec, "_segments", None) == [seg1, seg2]
+        and concat_idx >= 0 and args0[concat_idx + 1] == "concat"
+        and "-safe" in args0 and args0[args0.index("-safe") + 1] == "0"
+        and "-c" in args0 and args0[args0.index("-c") + 1] == "copy"
+        and "-movflags" in args0 and "+faststart" in args0
+        and f"file '{escaped_seg1}'" in list_text and f"file '{escaped_seg2}'" in list_text
+        and list_text.index(escaped_seg1) < list_text.index(escaped_seg2)
+        and meta.get("parts") == 2
+        and not seg1.exists() and not seg2.exists()
+        and not list(evo_dir.rglob("*.concat.txt"))
+    )
+
+    # 2. 拼接失败：保留所有源分段，清理临时 list 与 .part，记录错误日志
+    fail_seg1 = obs_dir / "fail_seg1.mkv"
+    fail_seg2 = obs_dir / "fail_seg2.mkv"
+    fail_seg1.write_bytes(b"keep-1")
+    fail_seg2.write_bytes(b"keep-2")
+    obs_fail = FakeObs(output=fail_seg2, start_output=fail_seg1)
+    obs_fail.start()
+    fail_logs = []
+    try:
+        rec_fail = obs_control.ObsRecording(
+            "ffmpeg.exe", recorder.Options(), evo_dir, log=fail_logs.append,
+            settings={"recording_obs": {"port": obs_fail.port, "password": PASSWORD}},
+        )
+        rec_fail.STATUS_SECONDS = 0
+        rec_fail.start()
+        obs_fail.file_changed(fail_seg2)
+        time.sleep(0.1)
+        rec_fail.poll()
+        with mock.patch.object(recorder, "run_ffmpeg", return_value=(1, "concat mux failed")):
+            fail_mp4 = rec_fail.finish({})
+    finally:
+        obs_fail.close()
+    out["多分段拼接失败：返回 None，保留全部源分段，清理临时文件并记录错误日志"] = (
+        fail_mp4 is None and fail_seg1.is_file() and fail_seg2.is_file()
+        and not list(evo_dir.rglob("*.concat.txt")) and not list(evo_dir.rglob("*.part"))
+        and any("concat mux failed" in line for line in fail_logs)
+    )
+
+    # 3. 单分段场景：走既有 remux 路径（不含 -f concat），parts == 1
+    single_seg = obs_dir / "single_seg.mkv"
+    single_seg.write_bytes(b"single-data")
+    single_args = []
+
+    def fake_single_ffmpeg(ffmpeg, args, timeout=1800):
+        single_args.append(list(args))
+        Path(args[-1]).write_bytes(b"single-mp4")
+        return 0, ""
+
+    obs_single = FakeObs(output=single_seg, start_output=single_seg)
+    obs_single.start()
+    try:
+        rec_single = obs_control.ObsRecording(
+            "ffmpeg.exe", recorder.Options(), evo_dir, log=lambda s: None,
+            settings={"recording_obs": {"port": obs_single.port, "password": PASSWORD}},
+        )
+        rec_single.start()
+        with (mock.patch.object(recorder, "run_ffmpeg", fake_single_ffmpeg),
+              mock.patch.object(recorder, "mp4_duration", return_value=60.0),
+              mock.patch.object(recorder, "black_video", return_value=None),
+              mock.patch.object(recorder, "make_thumbnail")):
+            single_mp4 = rec_single.finish({})
+    finally:
+        obs_single.close()
+    single_meta = (
+        json.loads(single_mp4.with_suffix(".json").read_text(encoding="utf-8"))
+        if single_mp4 and single_mp4.with_suffix(".json").exists() else {}
+    )
+    out["单分段场景：保持既有 remux 路径（不触发 concat），parts == 1 并清理原文件"] = (
+        single_mp4 is not None and single_mp4.exists()
+        and len(single_args) == 1 and "concat" not in single_args[0]
+        and single_meta.get("parts") == 1 and not single_seg.exists()
+    )
+
+    # 4. 安全路径校验：分段为符号链接时拒绝拼接且保留源文件
+    sym_seg1 = obs_dir / "sym_seg1.mkv"
+    sym_target = obs_dir / "sym_target.mkv"
+    sym_seg2 = obs_dir / "sym_seg2.mkv"
+    sym_seg1.write_bytes(b"real-1")
+    sym_target.write_bytes(b"real-target")
+    try:
+        sym_seg2.symlink_to(sym_target)
+        symlink_created = True
+    except OSError:
+        symlink_created = False
+    if symlink_created:
+        obs_sym = FakeObs(output=sym_seg2, start_output=sym_seg1)
+        obs_sym.start()
+        sym_ffmpeg_called = []
+        sym_logs = []
+        try:
+            rec_sym = obs_control.ObsRecording(
+                "ffmpeg.exe", recorder.Options(), evo_dir, log=sym_logs.append,
+                settings={"recording_obs": {"port": obs_sym.port, "password": PASSWORD}},
+            )
+            rec_sym.STATUS_SECONDS = 0
+            rec_sym.start()
+            obs_sym.file_changed(sym_seg2)
+            time.sleep(0.1)
+            rec_sym.poll()
+            with mock.patch.object(recorder, "run_ffmpeg", side_effect=lambda *a, **k: sym_ffmpeg_called.append(a) or (0, "")):
+                sym_mp4 = rec_sym.finish({})
+        finally:
+            obs_sym.close()
+        out["多分段安全校验：分段为符号链接时拒绝拼接、不调用 ffmpeg 并保留源文件"] = (
+            sym_mp4 is None and sym_ffmpeg_called == [] and sym_seg1.is_file() and sym_target.is_file()
+        )
+
+    # 5. SplitFile 配置检测与 describe() 提示
+    hint = "OBS 已开启自动分割文件，Evo 会自动拼接分段，建议在 OBS 设置中关闭以获得更快保存速度"
+    real_find, real_run = obs_control.find_exe, obs_control.running
+    obs_control.find_exe = lambda settings=None: Path(r"D:\OBS\bin\64bit\obs64.exe")
+    obs_control.running = lambda processes=None: True
+    try:
+        for label, split_cfg, want_enabled in (
+            ("AdvOut SplitFile=true", {"AdvOut": "true"}, True),
+            ("SimpleOutput SplitFile=true", {"SimpleOutput": "true"}, True),
+            ("SplitFile=false", {"AdvOut": "false", "SimpleOutput": "false"}, False),
+            ("SplitFile 缺失", {}, False),
+            ("SplitFile 查询异常", "error", False),
+        ):
+            obs_cfg = FakeObs(split_file=split_cfg)
+            obs_cfg.start()
+            try:
+                conf = {"port": obs_cfg.port, "password": PASSWORD}
+                client = obs_control.ObsClient(obs_cfg.port, PASSWORD).connect()
+                try:
+                    enabled = hasattr(client, "split_file_enabled") and client.split_file_enabled()
+                finally:
+                    client.close()
+                desc = obs_control.describe(conf)
+            finally:
+                obs_cfg.close()
+            has_hint = hint in (desc.get("text") or "")
+            out[f"SplitFile 检测（{label}）：enabled={enabled}，describe 提示={'有' if has_hint else '无'}"] = (
+                desc.get("ok") is True and enabled is want_enabled and has_hint is want_enabled
+            )
+    finally:
+        obs_control.find_exe, obs_control.running = real_find, real_run
+    return out
+
+
 def main():
     print("用玩家自己的 OBS 录（录制策略 OBS）")
     with tempfile.TemporaryDirectory() as folder:
@@ -1069,6 +1285,7 @@ def main():
         checks.update(config_checks(tmp))
         checks.update(portable_checks(tmp))
         checks.update(edge_checks(tmp))
+        checks.update(split_file_checks(tmp))
         checks.update(match_checks(tmp))
         checks.update(panel_checks(tmp))
         ffmpeg = recorder.find_ffmpeg()
