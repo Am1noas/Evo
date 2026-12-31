@@ -641,6 +641,7 @@ def match_checks(tmp):
     im.done, im.active = True, False
     step(m, "squad_out", im)
     step(m, "squad_out", im, seconds=3.5)
+    step(m, "lobby", im)
     joined = FakeRecording.made[0] if FakeRecording.made else None
     out["中途才开始录（没看到开局画面）、打到了结算画面：是正式的一局，照常拼 MP4"] = (
         joined is not None and joined.finished is not None and not joined.aborted)
@@ -682,6 +683,7 @@ def match_checks(tmp):
     im.done, im.active = True, False
     step(m, "summary", im)
     step(m, "summary", im, seconds=3.5)
+    step(m, "lobby", im)
     made = list(FakeRecording.made)
     out[f"靶场里直接排进一局：靶场那段不留，这一局从开局画面重新开录、照常拼 MP4（开了 {len(made)} 段）"] = (
         len(made) == 2 and made[0].aborted and made[0].finished is None
@@ -933,9 +935,9 @@ def match_checks(tmp):
         else:
             step(m, "summary", im, seconds=3.5)
             step(m, "summary", im)
+    m.close()
     made = [rec.finished is not None for rec in FakeRecording.made]
     out[f"认不出自己界面、打完直接排下一局（不回大厅）：每一局的横幅都开录、都录完（{made}）"] = made == [True, True, True]
-    m.close()
 
     # 从哪里开始录：跳伞时（默认，2026-12-01 用户要的）——开局画面不开录，认出左下角你的传奇才开录
     settings.pop("recording_start")
@@ -1041,6 +1043,7 @@ def mode_filter_checks(tmp):
         im.done, im.active = True, False
         step(m, "summary", im)
         step(m, "summary", im, seconds=3.5)
+        step(m, "lobby", im)
         for w in m.workers:
             w.join(5)
 
@@ -1181,6 +1184,7 @@ def mode_filter_checks(tmp):
     im.done, im.active = True, False
     step(m, "squad_out", im)
     step(m, "squad_out", im, seconds=3.5)
+    step(m, "lobby", im)
     joined = FakeRecording.made[0] if FakeRecording.made else None
     out["中途才打开、一直认不出模式：照常录完、拼 MP4（宁可多录）"] = (
         joined is not None and joined.finished is not None and not joined.aborted)
@@ -1662,6 +1666,9 @@ def highlight_guard_checks(tmp):
             clock[0] += m._fallback_seconds()
             m.update(None, im)
         wait_bg(m)
+        if not fallback:
+            m.update("match_start", im)
+            wait_bg(m)
         rec = FakeRecording.made[-1]
         rec.ffmpeg = "fake"
         video = data / "recordings" / "2026-12" / f"{name}.mp4"
@@ -1700,6 +1707,8 @@ def highlight_guard_checks(tmp):
     def lobby(im):
         m.update("lobby", im)
         wait_bg(m)
+        m.update("lobby", im)
+        wait_bg(m)
 
     m = make()
     old = data / "recordings" / "2026-11" / "上一局.mp4"
@@ -1707,7 +1716,7 @@ def highlight_guard_checks(tmp):
     old.write_bytes(b"123456789")
     settings["recording_limit_gb"] = 10 / 2 ** 30
     im, blank = play("未达条件", "champion", place=None)
-    waiting = old.exists() and blank.exists()
+    waiting = old.exists() and len(m.pending) == 1
     im.post.match_id, im.post.summary = 20, ({"placement": 8}, clock[0])
     lobby(im)
     out["只录高光：晚到总结确认第八名，先删无高光的零杀局，再按上限清理，旧录像不受影响"] = (
@@ -1726,7 +1735,7 @@ def highlight_guard_checks(tmp):
     out["只录高光：超时兜底开录后只见过一帧本人，不能据此认定整局无击杀"] = (
         fallback.exists() and any("超时后才开始录" in s for s in logs))
     im, first = play("零杀")
-    waiting = first.exists() and len(m.pending) == 1
+    waiting = len(m.pending) == 1
     summary(im, 1, [0, 0, 0])
     m.update("summary", im)
     im, second = play("漏一杀")
@@ -3118,6 +3127,213 @@ def hevc_support_checks(tmp):
     return out
 
 
+def _tail_moov_mp4(path, *, duration_s=12, timescale=1000, wide_mdat=False):
+    """构造尾部 moov 的最小 MP4 验证无 +faststart 时时长与 moov 跳转读取"""
+    ftyp = struct.pack(">I4s4sI", 16, b"ftyp", b"isom", 0)
+    payload = b"\x00" * 32
+    if wide_mdat:
+        mdat = struct.pack(">I4sQ", 1, b"mdat", 16 + len(payload)) + payload
+    else:
+        mdat = struct.pack(">I4s", 8 + len(payload), b"mdat") + payload
+    mvhd_body = struct.pack(">B3sIIII", 0, b"\x00\x00\x00", 0, 0, timescale, duration_s * timescale) + b"\x00" * 80
+    mvhd = struct.pack(">I4s", 8 + len(mvhd_body), b"mvhd") + mvhd_body
+    moov = struct.pack(">I4s", 8 + len(mvhd), b"moov") + mvhd
+    path.write_bytes(ftyp + mdat + moov)
+    return mvhd
+
+
+def remux_faststart_checks(tmp):
+    import highlights
+    import obs_control
+
+    out = {}
+    src = tmp / "faststart_src.mp4"
+    src.write_bytes(b"raw-obs-bytes")
+    captured = []
+
+    def fake_run_ffmpeg(ffmpeg, args, timeout=30, cwd=None):
+        captured.append(list(args))
+        Path(args[-1]).write_bytes(b"mp4")
+        return 0, ""
+
+    with mock.patch.object(recorder, "run_ffmpeg", fake_run_ffmpeg), \
+            mock.patch.object(recorder, "mp4_duration", lambda p: 15.0):
+        out_full, dur_full = obs_control.remux("ffmpeg.exe", src, tmp / "full.mp4", lambda *_: None)
+        args_full = captured[-1] if captured else []
+        try:
+            out_hl, dur_hl = obs_control.remux("ffmpeg.exe", src, tmp / "hl.mp4", lambda *_: None, faststart=False)
+            args_hl = captured[-1] if captured else []
+        except TypeError:
+            out_hl, dur_hl, args_hl = None, 0, []
+    out["remux：默认保留 -movflags +faststart，faststart=False 时跳过二次读写标志"] = (
+        out_full is not None and dur_full == 15.0 and "-movflags" in args_full and "+faststart" in args_full
+        and out_hl is not None and dur_hl == 15.0 and "-movflags" not in args_hl and "+faststart" not in args_hl
+    )
+
+    finish_args = {}
+    for mode_name, info in (("highlights", {highlights.MODE_KEY: "highlights"}), ("full", {})):
+        raw = tmp / f"obs_{mode_name}.mp4"
+        raw.write_bytes(b"raw-obs")
+        rec = obs_control.ObsRecording("ffmpeg.exe", recorder.Options(), tmp / f"out_{mode_name}",
+                                       log=lambda *_: None, settings={})
+        rec.started = __import__("datetime").datetime(2026, 12, 30, 12, 0, 0)
+        rec._stop = lambda p=raw: p
+        captured.clear()
+        with mock.patch.object(recorder, "run_ffmpeg", fake_run_ffmpeg), \
+                mock.patch.object(recorder, "mp4_duration", lambda p: 20.0), \
+                mock.patch.object(recorder, "black_video", lambda *a, **k: None), \
+                mock.patch.object(recorder, "make_thumbnail", lambda *a, **k: None), \
+                mock.patch.object(recorder, "write_sidecar", lambda *a, **k: None):
+            res = rec.finish(info)
+        finish_args[mode_name] = (res is not None, list(captured[-1]) if captured else [])
+    hl_ok, hl_cmd = finish_args["highlights"]
+    full_ok, full_cmd = finish_args["full"]
+    out["ObsRecording.finish：仅高光模式母片不传 -movflags +faststart，整局模式保留 +faststart"] = (
+        hl_ok and "-movflags" not in hl_cmd and "+faststart" not in hl_cmd
+        and full_ok and "-movflags" in full_cmd and "+faststart" in full_cmd
+    )
+
+    tail32 = tmp / "tail32.mp4"
+    tail64 = tmp / "tail64.mp4"
+    mvhd32 = _tail_moov_mp4(tail32, duration_s=18, wide_mdat=False)
+    mvhd64 = _tail_moov_mp4(tail64, duration_s=27, wide_mdat=True)
+    out["无 +faststart 的尾部 moov（含 64 位 mdat）可被 mp4_duration 与 highlights._moov 正确跳转读取"] = (
+        recorder.mp4_duration(tail32) == 18.0 and highlights._moov(tail32) == mvhd32
+        and recorder.mp4_duration(tail64) == 27.0 and highlights._moov(tail64) == mvhd64
+    )
+    return out
+
+
+def staggered_remux_and_low_io_checks(tmp):
+    import match_recording
+
+    out = {}
+    clock = [0.0]
+
+    class StopAwareRecording(FakeRecording):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.stopped = 0
+
+        def stop_recording(self):
+            self.stopped += 1
+            return None, None
+
+    def new_match():
+        FakeRecording.made, FakeRecording.fail = [], None
+        m = match_recording.MatchRecorder(
+            lambda *_: None,
+            settings=lambda: {"recording_enabled": True, "recording_start": "select"},
+            data_dir=tmp, factory=StopAwareRecording, clock=lambda: clock[0],
+            find_pid=lambda: 4321, engine=QUIET_ENGINE,
+        )
+        im = FakeInMatch()
+        clock[0] += 0.3
+        im.saw_start = True
+        m.update("match_start", im)
+        wait_bg(m)
+        im.started, im.active, im.state = 1, True, "存活"
+        clock[0] += 0.3
+        m.update(None, im)
+        wait_bg(m)
+        return m, im, FakeRecording.made[-1]
+
+    # 1. 结算页 3 秒尾帧后只停录不立即触发转封装，回大厅后正常触发
+    m, im, rec = new_match()
+    im.done, im.active = True, False
+    clock[0] += 0.3
+    m.update("summary", im)
+    clock[0] += 3.5
+    m.update("summary", im)
+    wait_bg(m)
+    deferred_on_summary = (rec.stopped == 1 and rec.finished is None)
+    clock[0] += 0.3
+    m.update("lobby", im)
+    wait_bg(m)
+    finished_on_lobby = rec.finished is not None
+    m.close()
+    out["赛后错峰：结算页 3 秒尾帧先停录不立即转封装，回到大厅后触发 rec.finish"] = (
+        deferred_on_summary and finished_on_lobby
+    )
+
+    # 2. 结算页停留超过兜底超时自动触发转封装，退游 close() 路径立即收尾
+    m2, im2, rec2 = new_match()
+    im2.done, im2.active = True, False
+    clock[0] += 0.3
+    m2.update("summary", im2)
+    clock[0] += 3.5
+    m2.update("summary", im2)
+    wait_bg(m2)
+    still_deferred = rec2.finished is None
+    defer_limit = getattr(match_recording, "DEFER_REMUX_SECONDS", 30.0)
+    clock[0] += defer_limit + 1.0
+    m2.update("summary", im2)
+    wait_bg(m2)
+    finished_on_timeout = rec2.finished is not None
+    m2.close()
+
+    m3, im3, rec3 = new_match()
+    im3.done, im3.active = True, False
+    clock[0] += 0.3
+    m3.update("squad_out", im3)
+    clock[0] += 3.5
+    m3.update("squad_out", im3)
+    wait_bg(m3)
+    deferred_before_close = rec3.finished is None
+    m3.close()
+    finished_on_close = rec3.finished is not None
+
+    m4, im4, rec4 = new_match()
+    im4.done, im4.active = True, False
+    clock[0] += 0.3
+    m4.update("summary", im4)
+    clock[0] += 3.5
+    m4.update("summary", im4)
+    wait_bg(m4)
+    deferred_before_notify = rec4.finished is None
+    m4.notify_settlement_done()
+    wait_bg(m4)
+    finished_on_notify = rec4.finished is not None
+    m4.close()
+    out["赛后错峰：结算页超时兜底、结算完成通知与 close() 退游路径均能安全完成转封装"] = (
+        still_deferred and finished_on_timeout and deferred_before_close and finished_on_close
+        and deferred_before_notify and finished_on_notify
+    )
+
+    # 3. process_info.throttle：设置低磁盘 I/O 优先级，且接口异常/拒绝时静默降级不中断
+    io_calls = []
+
+    def fake_nt_set(handle, info_class, info_ptr, info_len):
+        val = __import__("ctypes").cast(info_ptr, __import__("ctypes").POINTER(__import__("ctypes").c_uint32)).contents.value
+        io_calls.append((info_class, val, info_len))
+        return 0
+
+    fake_ntdll = type("FakeNtdll", (), {"NtSetInformationProcess": staticmethod(fake_nt_set)})()
+    fake_k32 = type("FakeK32", (), {"SetProcessInformation": staticmethod(lambda *a: 1)})()
+    with mock.patch.object(process_info, "_ntdll", fake_ntdll), \
+            mock.patch.object(process_info, "_kernel32", fake_k32):
+        ok_both = process_info.throttle(4321, handle=9876)
+
+    def broken_nt_set(*a):
+        raise OSError("access denied")
+
+    broken_ntdll = type("BrokenNtdll", (), {"NtSetInformationProcess": staticmethod(broken_nt_set)})()
+    denied_ntdll = type("DeniedNtdll", (), {"NtSetInformationProcess": staticmethod(lambda *a: -1073741790)})()
+    fail_k32 = type("FailK32", (), {"SetProcessInformation": staticmethod(lambda *a: 0)})()
+    with mock.patch.object(process_info, "_ntdll", broken_ntdll), \
+            mock.patch.object(process_info, "_kernel32", fake_k32):
+        ok_degrade_exc = process_info.throttle(4321, handle=9876)
+    with mock.patch.object(process_info, "_ntdll", denied_ntdll), \
+            mock.patch.object(process_info, "_kernel32", fail_k32):
+        ok_degrade_denied = process_info.throttle(4321, handle=9876)
+
+    out["throttle：调用 ProcessIoPriority=1 降低后台 ffmpeg 磁盘优先级，接口异常或无权时静默降级"] = (
+        ok_both is True and io_calls == [(33, 1, 4)]
+        and ok_degrade_exc is True and ok_degrade_denied is False
+    )
+    return out
+
+
 def main():
     print("录像共用的部分、剪高光、接进记录程序")
     with tempfile.TemporaryDirectory() as folder:
@@ -3125,6 +3341,8 @@ def main():
         checks = pure_checks(tmp)
         checks.update(thumbnail_time_checks())
         checks.update(hevc_support_checks(tmp))
+        checks.update(remux_faststart_checks(tmp))
+        checks.update(staggered_remux_and_low_io_checks(tmp))
         checks.update(favorite_checks(tmp))
         checks.update(ffmpeg_checks())
         checks.update(find_ffmpeg_checks(tmp))
