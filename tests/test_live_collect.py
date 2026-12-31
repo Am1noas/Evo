@@ -410,8 +410,8 @@ def collect_hotpath_checks():
     out[f"局内存活转吃鸡奇数首帧即认出冠军横幅（placements={placements}, detect={detect_calls}）"] = (
         placements == [1] and "冠军" in detect_calls and "存活" not in detect_calls)
     out[f"状态快照直接由 live_collect 输出（{status_lines}）"] = status_lines == [
-        (1, "live_collect", "对局 #1(预计)｜识别中｜排位"),
-        (2, "live_collect", "对局 #1(预计)｜存活｜排位"),
+        (1, "live_collect", "对局中｜识别中｜排位"),
+        (2, "live_collect", "对局中｜存活｜排位"),
         (3, "live_collect", "局外｜冠军横幅"),
         (4, "live_collect", "局外｜大厅"),
         (5, "live_collect", "局外｜大厅"),
@@ -802,36 +802,26 @@ def squad_out_debounce_and_recover_checks():
     }
 
 
-def match_trace_checks():
-    """录像短号：误判恢复沿用，回大厅换号，明确下一局时预览并提交新号。"""
-    match = SimpleNamespace(active=True, started=datetime(2026, 12, 6, 21, 30, 0))
-    trace = live_collect._MatchTrace()
-    first = trace.match_tag(match)
-    entered1 = trace.observe(match, screen="match_start", active_frame=True)
-    same = trace.match_tag(match)
+def status_snapshot_checks():
+    """状态行只读原字段：有 post.match_id 显示确认编号，没有就写对局中/局外。"""
+    match = SimpleNamespace(active=True, state="存活")
+    post = SimpleNamespace(match_id=None, info={"legend": "艾克赛尔", "mode": "ranked"})
+    packs = SimpleNamespace(counter=SimpleNamespace(chooser=False, result=None, transition=None))
+    seasons = SimpleNamespace(on=False, showing=False)
+    before = live_collect._current_status(None, match, post, packs, seasons)
+    post.match_id = 395
+    confirmed = live_collect._current_status(None, match, post, packs, seasons)
     match.active = False
-    trace.observe(match, screen="eliminated", active_frame=True)
-    recovered = trace.match_tag(match)
-    match.active = True
-    trace.observe(match, screen="hud", active_frame=True)
-    resumed = trace.match_tag(match)
-    match.active = False
-    trace.observe(match, screen="lobby", active_frame=True)
-    preview = trace.match_tag(match)
-    trace.before_next_match()
-    second = trace.match_tag(match)
-    match.active, match.started = True, datetime(2026, 12, 6, 22, 0, 0)
-    entered2 = trace.observe(match, screen="match_start", active_frame=True)
-    committed = trace.match_tag(match)
-    logs = []
-    live_collect.match_recording._tagged(logs.append, first)("录像开始")
-    prefix = first.rsplit("-", 1)[0]
+    outside = live_collect._current_status("summary", match, post, packs, seasons)
+    post.match_id = None
+    outside_plain = live_collect._current_status("lobby", match, post, packs, seasons)
     return {
-        f"录像短号误判恢复沿用、回大厅后换下一号（{first}, {second}）":
-            len(prefix) == 6 and all(c in "0123456789abcdef" for c in prefix)
-            and first.endswith("-1") and second.endswith("-2") and preview == second
-            and entered1 and entered2 and same == recovered == resumed == first and committed == second
-            and logs == [f"录像开始｜局 {first}"],
+        "状态快照只读原字段：未入库不带预计编号，入库后用 post.match_id": (
+            before == "对局中｜存活｜艾克赛尔｜排位"
+            and confirmed == "对局 #395｜存活｜艾克赛尔｜排位"
+            and outside == "局外｜结算总结页｜#395"
+            and outside_plain == "局外｜大厅"
+        ),
     }
 
 
@@ -840,7 +830,7 @@ def main():
     return report({**disk_full_checks(), **catch_up_checks(), **newer_frame_checks(), **snapshot_checks(),
                    **classify_checks(), **collect_hotpath_checks(),
                    **foreground_pause_checks(), **recording_failure_checks(), **recording_handoff_checks(),
-                   **squad_out_debounce_and_recover_checks(), **match_trace_checks()})
+                   **squad_out_debounce_and_recover_checks(), **status_snapshot_checks()})
 
 
 if __name__ == "__main__":

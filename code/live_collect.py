@@ -51,7 +51,6 @@ dxcam 自己的警告也写进日志；截屏出错时同一种错 1 分钟只�
 
 import argparse
 import gc
-import secrets
 import sqlite3
 import time
 import traceback
@@ -1090,15 +1089,6 @@ _STATUS_SCENES = {
 }
 
 
-def _status_legend(in_match, post):
-    legend = post.info.get("legend")
-    if legend or not in_match.legend:
-        return legend
-    hud = getattr(in_match, "hud", None)
-    legends = getattr(hud, "legends", None)
-    return legends.name(in_match.legend) if hasattr(legends, "name") else in_match.legend
-
-
 def _outside_status(screen, packs, seasons):
     if screen is not None:
         return _STATUS_SCENES.get(screen, "未知画面")
@@ -1115,47 +1105,20 @@ def _outside_status(screen, packs, seasons):
     return "等待画面"
 
 
-class _MatchTrace:
-    """只给录像日志和待读缓存分配稳定的对局短号，不负责状态日志。"""
-
-    def __init__(self):
-        self._prefix = secrets.token_hex(3)
-        self._round = 0
-        self._tag = None
-        self._next = False
-        self._started = None
-        self._active = False
-
-    def before_next_match(self):
-        self._next = True
-
-    def match_tag(self, in_match):
-        started = getattr(in_match, "started", None)
-        changed_started = self._started is not None and started is not None and started != self._started
-        recovered = self._started is not None and self._started == started
-        if self._tag and not self._next and not changed_started and (self._active or recovered):
-            return self._tag
-        return f"{self._prefix}-{self._round + 1}"
-
-    def observe(self, in_match, *, screen=None, active_frame=True):
-        """跟进当前局：开新局换短号，看到大厅新帧后清掉；返回这次是否新开了一局。"""
-        active = bool(in_match.active)
-        started = getattr(in_match, "started", None)
-        changed_started = self._started is not None and started is not None and started != self._started
-        entered = active and (self._tag is None or self._next or changed_started)
-        if entered:
-            self._tag = self.match_tag(in_match)
-            self._round += 1
-            self._next = False
-        if active:
-            if started is not None:
-                self._started = started
-        elif self._tag and screen == "lobby" and active_frame:
-            self._tag = None
-            self._started = None
-            self._next = False
-        self._active = active
-        return entered
+def _current_status(screen, in_match, post, packs, seasons):
+    """从现有对象直接提取当前状态；不估算局号，不改战绩或开箱。"""
+    if in_match.active:
+        state = in_match.state or "识别中"
+        parts = [f"对局 #{post.match_id}" if post.match_id is not None else "对局中", state]
+        legend = post.info.get("legend")
+        if legend:
+            parts.append(legend)
+        mode_text = modes.label(post.info.get("mode"), unknown=None)
+        if mode_text:
+            parts.append(mode_text)
+        return "｜".join(parts)
+    status = "局外｜" + _outside_status(screen, packs, seasons)
+    return f"{status}｜#{post.match_id}" if post.match_id is not None else status
 
 
 class ScreenWatcher:
@@ -1689,7 +1652,6 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
     run_dir = CAPTURES_DIR / "live" / datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir.mkdir(parents=True, exist_ok=True)
     conn = _connect_with_retry(db_path, log)
-    trace = _MatchTrace()
     if calibration.clear_old_flags(conn):  # 以前大厅校准对不上标的待确认（2026-11-11 起改成战绩页显示校准行）
         log("以前因为大厅校准对不上标成待确认的局，已经取消（现在战绩页单独显示一行校准分数）")
     for line in calibration.drop_misreads(conn):  # 以前读错的大厅读数（前后一样、夹在中间不一样的）：删掉
@@ -1716,44 +1678,6 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
             return row[0] if row else None
         except sqlite3.Error:
             return None
-
-    def next_match_number():
-        """进入新局时预计下一个编号，只用于状态日志，不提前建战绩。"""
-        try:
-            row = conn.execute(
-                "SELECT MAX(COALESCE((SELECT MAX(match_id) FROM matches), 0), "
-                "COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'matches'), 0)) + 1"
-            ).fetchone()
-            return int(row[0]) if row and row[0] is not None else None
-        except sqlite3.Error:
-            return None
-
-    status_cache = {"tag": None, "number": None}
-
-    def current_status(screen, in_match, post, packs, seasons, trace):
-        """把当前状态压成一行；只读已有对象，不改变战绩或开箱。"""
-        if in_match.active:
-            tag = trace.match_tag(in_match)
-            if status_cache["tag"] != tag:
-                status_cache["tag"], status_cache["number"] = tag, next_match_number()
-            number = status_cache["number"]
-            match = f"#{number}(预计)" if number is not None else f"#{tag}"
-            state = in_match.state or "识别中"
-            if getattr(in_match, "_knock_muted", False) and getattr(in_match, "dead_at", None) is None:
-                state = "存活/倒地待确认"
-            parts = [f"对局 {match}", state]
-            legend = _status_legend(in_match, post)
-            if legend:
-                parts.append(legend)
-            mode = post.info.get("mode")
-            if mode is None and getattr(in_match, "badge_votes", 0) >= getattr(in_match, "VOTES", 1 << 30):
-                mode = in_match.badge_mode
-            mode_text = modes.label(mode, unknown=None) if mode is not None else None
-            if mode_text:
-                parts.append(mode_text)
-            return "｜".join(parts)
-        status_cache["tag"] = status_cache["number"] = None
-        return "局外｜" + _outside_status(screen, packs, seasons)
 
     def round_end():
         """一局彻底结束（下一局开局、回到大厅，或停止记录）：先结算本局占用、看一眼"保留全部截图"开关
@@ -1910,8 +1834,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         return other.keep_all
 
     in_match = InMatchWatcher(hud, post, log, name_cfg, save=save_hud,
-                              keep_all=keep_screens, before_hand_over=before_hud_hand_over,
-                              before_next_match=trace.before_next_match)
+                              keep_all=keep_screens, before_hand_over=before_hud_hand_over)
     lobby = LobbyWatcher(LobbyReader(engine, load_config("lobby.json", lang)), post, conn, log,
                          on_official=partial(note_official, "lobby"))
     seasons = SeasonWatcher(engine, conn, post, log)  # 录入历史赛季数据（设置页的按钮）
@@ -1979,7 +1902,6 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         match_recording.MatchRecorder,
         log,
         mode=lambda: post.info.get("mode"),
-        match_tag=trace.match_tag,
         account=_recording_account_meta,
         place=post.place,
     ))
@@ -2498,8 +2420,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                     slow.lap("重建截屏")
             saved = total()
             status_screen = round_screen(last_screen) if frame is not None else None
-            trace.observe(in_match, screen=status_screen, active_frame=frame is not None and not feed.dark)
-            EVO_LOGI_10s("live_collect", current_status(status_screen, in_match, post, packs, seasons, trace))
+            EVO_LOGI_10s("live_collect", _current_status(status_screen, in_match, post, packs, seasons))
             engine.release_if_idle()
             slow.lap("状态与收尾")
             meter.tick(in_match.active, saved, match_id=latest_match_id)
@@ -2579,7 +2500,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         log(f"截图：留下 {left} 张（{kinds}）"
             + (f"，识别完删掉 {tidied['deleted']} 张、总结页截图 {tidied['converted']} 张转成 JPG"
                f"（腾出 {tidied['freed'] / 2 ** 20:.0f} MB）" if tidied["deleted"] or tidied["converted"] or not keep else ""))
-        del engine, detector, camera, feed, summary, other, in_match, hud, lobby, aspect, cues, speed, seasons, packs, live_cal, trace  # 释放识别模型和截屏
+        del engine, detector, camera, feed, summary, other, in_match, hud, lobby, aspect, cues, speed, seasons, packs, live_cal  # 释放识别模型和截屏
         gc.collect()
         if status is not None:
             status["fg_paused"] = False
