@@ -74,6 +74,7 @@ PENDING_DIR = "recording_pending"  # 数据文件夹里：停止记录时还没�
 CLOSE_SECONDS = 30  # 停止记录时最多读多久（config 的 kills.close_seconds；托盘等记录程序 100 秒就强制结束它）
 MAX_PENDING_SNIPS = 800  # 连续多局未回大厅时待读击杀块全局上限（约 32 MB）
 POLL_SECONDS = 1.0  # 多久看一次 ffmpeg 还在不在录
+DEFER_REMUX_SECONDS = 30.0  # 结算页停留过久时的转封装安全兜底超时秒数
 # 内置 OBS 在后台先探编码器：第一次认出大厅时探，开始记录这么久还没认出大厅也探。以前一开始记录（看到 Apex 启动）就探：
 # 那几秒显卡正忙，N 卡插件的检测程序（只等 2.5 秒）会超时（2026-12-02 反馈版 #71，见 obs_engine.UNSURE_NVENC）
 WARM_UP_SECONDS = 60
@@ -329,6 +330,7 @@ class MatchRecorder:
         self.next_poll = 0.0
         self.said = set()  # 日志里已经说过的"录不了"的原因（每种说一次）
         self.workers = []  # 后台拼 MP4 的线程
+        self._deferred_finishes = []  # 赛后已停录但错峰延后转封装的任务列表 仅在 _lock 下读写
         self._clip_lock = threading.Lock()  # 直排多局回大厅时，后台任务别互相抢不等待的录像目录锁
         self._lock = threading.Lock()
         self._starting = None  # 后台开录状态字典 仅在 _lock 下读写
@@ -382,6 +384,7 @@ class MatchRecorder:
             self.covered = self.banner_at = None
         self._warm_up(screen, tick)
         self._drain_start()
+        self._flush_deferred(tick=tick, force=(screen in ("lobby", "match_start")))
         if self._summary_post is not None:
             if ((self.covered not in (None, BANNER) or self.rec is None)
                     and in_match.pending and in_match.started != self.covered):
@@ -435,18 +438,35 @@ class MatchRecorder:
         if self.stop_at is not None:
             self.note_place()
         if self.stop_at is not None and tick >= self.stop_at:
-            self._finish()
+            self._finish(defer_remux=(screen not in ("lobby", "match_start")))
             return
         if self._starting is None and tick >= self.next_poll:
             self.next_poll = tick + POLL_SECONDS
             self._poll(self.rec)
 
+    def _flush_deferred(self, tick=None, *, force=False):
+        """释放已到触发条件或兜底超时的错峰转封装任务，不在锁内执行磁盘或网络 IO。"""
+        with self._lock:
+            if not self._deferred_finishes:
+                return
+            ready, keep = [], []
+            for item in self._deferred_finishes:
+                if force or (tick is not None and tick >= item["deadline"]):
+                    ready.append(item)
+                else:
+                    keep.append(item)
+            self._deferred_finishes = keep
+        for item in ready:
+            self._background(item["work"], "录像拼 MP4")
+
     def tick_tail(self):
         """整屏暂停识别期间仅推进已进入尾录倒计时的停录 不截桌面帧也不开新录"""
+        tick = self.clock()
+        self._flush_deferred(tick=tick)
         if self.rec is not None and self.stop_at is not None:
             self.note_place()
-            if self.clock() >= self.stop_at:
-                self._finish()
+            if tick >= self.stop_at:
+                self._finish(defer_remux=True)
 
     def _fault_saver(self, rec):
         """交接前固定本局信息。只封装，不用残缺事件剪辑或按条件删片。"""
@@ -492,9 +512,10 @@ class MatchRecorder:
             if self._faulted:  # 故障停录未能启动线程。只保留原片，不再按残缺事件删片。
                 self.stop_after_error(closing=True)
             else:
-                self._finish()
+                self._finish(defer_remux=False)
         else:
             self._cancel_pending_start()
+        self._flush_deferred(force=True)
         for worker in list(self.workers):
             worker.join(wait)
         with self._lock:
@@ -1321,7 +1342,7 @@ class MatchRecorder:
                     highlights.prune_unmatched(job["path"], rules, summary_counts=counts)
             recorder.enforce_limit(job["out_dir"], job["limit"])
 
-    def _finish(self):
+    def _finish(self, *, defer_remux=False):
         self.note_place()
         with self._lock:
             # 后台任务接手前保留引用。准备收尾时若抛错，stop_after_error 仍能停录。
@@ -1392,9 +1413,27 @@ class MatchRecorder:
             self.pending.append(job)
             self._trim_pending()
 
+        stop_done = None
+        if defer_remux and callable(getattr(rec, "stop_recording", None)):
+            stop_done = threading.Event()
+
+            def stop_only():
+                try:
+                    self._wait_poll()
+                    rec.stop_recording()
+                except Exception as e:  # noqa: BLE001 停录异常交给后续 finish 路径兜底
+                    EVO_LOGW("match_recording", f"录像：赛后停录出错（{e!r}）")
+                finally:
+                    stop_done.set()
+
+            self._background(stop_only, "录像停录")
+
         def work():
             try:
-                self._wait_poll()
+                if stop_done is not None:
+                    stop_done.wait()
+                else:
+                    self._wait_poll()
                 job["path"] = path = rec.finish(info)
                 if path is not None:
                     if pending and not snips:
@@ -1406,5 +1445,11 @@ class MatchRecorder:
             finally:
                 job["finished"].set()
 
-        self._background(work, "录像拼 MP4")
+        if defer_remux:
+            # 此处有意为之 结算页先停录尾帧 延后重 IO 转封装至回大厅或兜底超时 避免与写库和截图抢盘
+            defer_seconds = float((self.rules or {}).get("defer_remux_seconds", DEFER_REMUX_SECONDS))
+            with self._lock:
+                self._deferred_finishes.append({"work": work, "deadline": self.clock() + defer_seconds})
+        else:
+            self._background(work, "录像拼 MP4")
         self.rec = None
