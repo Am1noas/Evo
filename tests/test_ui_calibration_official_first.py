@@ -136,6 +136,78 @@ class OfficialFirstTests(unittest.TestCase):
         self.assertFalse(resolver.may_calibrate("summary", ODD, ratio, language="en"))
         self.assertFalse(asks())
 
+    def test_suspended_profile_excluded_from_status_and_keeps_wizard_open(self):
+        """停用配置不能继续计入就绪态或自动关闭向导，同时保持纯停用页不反复提示打排位。"""
+        from ui_calibration import state
+        from ui_calibration.models import packs_rule_fingerprint
+
+        ratio, path = 16 / 11, self.root / "state.json"
+        fields = {
+            "summary": ("placement", "kda", "damage"),
+            "lobby": ("lobby_panel",),
+            "xp": ("rp_shown", "combat_total", "bonus_total", "placement_total"),
+            "hud": ("hud_own_legend", "hud_damage"),
+        }
+        saved = {}
+        for page, names in fields.items():
+            item = profile(f"auto-{page}", ODD, aspect=ratio, page=page)
+            anchor = item.fields["screen_summary"]
+            saved[page] = replace(item, fields={name: replace(anchor, field=name) for name in names},
+                                  official_fingerprint=PAGE_FINGERPRINTS[page]("en"))
+            self.store.save(saved[page])
+        pack_item = profile("auto-pack", ODD, aspect=ratio, page="pack")
+        pack_anchor = pack_item.fields["screen_summary"]
+        self.store.save(replace(
+            pack_item,
+            fields={name: replace(pack_anchor, field=name) for name in ("pack_button", "pack_single_anchor")},
+            official_fingerprint=packs_rule_fingerprint(),
+        ))
+        state.record_resolution_seen(ODD, has_summary=True, has_pack=True, state_path=path,
+                                     aspect_detection=(ratio, "16:11", False, 0), screen_context=("en", None))
+        resolver = self.resolver()
+        resolver.health.context = "en", None
+        for _ in range(FAILURE_THRESHOLD):
+            resolver.record_result(("auto-summary",), False)
+        state.set_guided_calibration(True, path)
+
+        status = state.build_calibration_status(self.store, path)
+        self.assertFalse(status["summary_ready"])
+        self.assertFalse(status["core_ready"])
+        self.assertFalse(status["wizard_completed"])
+        self.assertTrue(status["wizard_needed"])
+        self.assertEqual(status["ratio_source_tone"], "pending")
+        self.assertFalse(status["needs_ranked_calibration"])
+        self.assertTrue(status["guided_calibration_active"])
+        self.assertTrue(state.load_state(path)["guided_calibration_active"])
+
+        # 同环境存在另一份未停用配置时仍应就绪
+        manual_summary = replace(saved["summary"], profile_id="manual-summary", source="manual")
+        self.store.save(manual_summary)
+        coexist = state.build_calibration_status(self.store, path)
+        self.assertTrue(coexist["summary_ready"])
+        self.assertTrue(coexist["core_ready"])
+        self.assertTrue(coexist["wizard_completed"])
+        self.assertFalse(coexist["wizard_needed"])
+
+        # 删除未停用副本并移除大厅配置后 存在其他未校准核心页应提示打排位
+        self.store.delete("manual-summary")
+        self.store.delete("auto-lobby")
+        missing_other = state.build_calibration_status(self.store, path)
+        self.assertFalse(missing_other["summary_ready"])
+        self.assertFalse(missing_other["lobby_ready"])
+        self.assertTrue(missing_other["needs_ranked_calibration"])
+
+        # 补回大厅并重新保存修改后的总结页配置 哈希变化后自动恢复就绪
+        self.store.save(saved["lobby"])
+        self.store.save(replace(saved["summary"], metadata={"repaired": True}))
+        recovered = state.build_calibration_status(self.store, path)
+        self.assertTrue(recovered["summary_ready"])
+        self.assertTrue(recovered["core_ready"])
+        self.assertTrue(recovered["wizard_completed"])
+        self.assertFalse(recovered["wizard_needed"])
+        self.assertEqual(recovered["ratio_source_tone"], "adapted")
+        self.assertFalse(recovered["needs_ranked_calibration"])
+
     def test_auto_profiles_wait_until_official_regions_fail(self):
         self.store.save(profile("auto-hd"))
         resolver = self.resolver()
