@@ -2603,6 +2603,7 @@ def keep_filter_checks(tmp):
                                 {"enabled": True, "events": ["champion", "kill"], "min_kills": 2}) is True)
 
     # 真实 PostMatch 与异步开录边界 覆盖刚改名次 退回大厅清空 直接 close 缺名次 取消开录
+    post_logs = evo_log_list()
     from datetime import datetime
     import post_match
     import storage
@@ -2774,7 +2775,7 @@ def keep_filter_checks(tmp):
         and rec_cancelled.cancel_seen is not None and rec_cancelled.cancel_seen.is_set()
         and rec_cancelled.aborted and not v_cancelled.exists()
         and v_boom.exists() and "place" not in highlights.read_meta(v_boom)["match"]
-        and any("获取本局名次出错" in x for x in logs)
+        and any("获取本局名次出错" in x for x in post_logs)
         and v_monotonic_win.exists() and highlights.read_meta(v_monotonic_win)["match"].get("place") == 1)
 
     return out
