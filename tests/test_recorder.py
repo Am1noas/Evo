@@ -2133,8 +2133,9 @@ def backlog_checks(tmp):
         for seconds in (0.3, 3.5):
             clock[0] += seconds
             m.update("summary", im)
-        # 结算落盘完成后再推进后台转封装 避免单帧大厅断言与刚启动的转封装线程竞态
-        m.notify_settlement_done()
+        # 推进至兜底超时以完成后台转封装 避免单帧大厅断言与刚启动的转封装线程竞态
+        clock[0] += match_recording.DEFER_REMUX_SECONDS + 1.0
+        m.update("summary", im)
         for w in m.workers:
             w.join(5)
         return im, video
@@ -3292,14 +3293,16 @@ def staggered_remux_and_low_io_checks(tmp):
     clock[0] += 3.5
     m4.update("summary", im4)
     wait_bg(m4)
-    deferred_before_notify = rec4.finished is None
-    m4.notify_settlement_done()
+    deferred_before_requeue = rec4.finished is None
+    clock[0] += 0.3
+    im4.started, im4.done, im4.saw_start = None, False, True
+    m4.update("match_start", im4)
     wait_bg(m4)
-    finished_on_notify = rec4.finished is not None
+    finished_on_requeue = rec4.finished is not None
     m4.close()
-    out["赛后错峰：结算页超时兜底、结算完成通知与 close() 退游路径均能安全完成转封装"] = (
+    out["赛后错峰：结算页超时兜底、直排新局与 close() 退游路径均能安全完成转封装"] = (
         still_deferred and finished_on_timeout and deferred_before_close and finished_on_close
-        and deferred_before_notify and finished_on_notify
+        and deferred_before_requeue and finished_on_requeue
     )
 
     # 3. process_info.throttle：设置低磁盘 I/O 优先级，且接口异常/拒绝时静默降级不中断

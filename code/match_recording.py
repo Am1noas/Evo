@@ -338,7 +338,7 @@ class MatchRecorder:
         self.next_poll = 0.0
         self.said = set()  # 日志里已经说过的"录不了"的原因（每种说一次）
         self.workers = []  # 后台拼 MP4 的线程
-        self._deferred_finishes = []  # 赛后已停录但错峰延后转封装的任务列表
+        self._deferred_finishes = []  # 赛后已停录但错峰延后转封装的任务列表 仅在 _lock 下读写
         self._clip_lock = threading.Lock()  # 直排多局回大厅时，后台任务别互相抢不等待的录像目录锁
         self._lock = threading.Lock()
         self._starting = None  # 后台开录状态字典 仅在 _lock 下读写
@@ -392,8 +392,7 @@ class MatchRecorder:
             self.covered = self.banner_at = None
         self._warm_up(screen, tick)
         self._drain_start()
-        if self._deferred_finishes:
-            self._flush_deferred(tick=tick, force=(screen in ("lobby", "match_start")))
+        self._flush_deferred(tick=tick, force=(screen in ("lobby", "match_start")))
         if self._summary_post is not None:
             if ((self.covered not in (None, BANNER) or self.rec is None)
                     and in_match.pending and in_match.started != self.covered):
@@ -453,21 +452,18 @@ class MatchRecorder:
             self.next_poll = tick + POLL_SECONDS
             self._poll(self.rec)
 
-    def notify_settlement_done(self):
-        """主循环通知本局结算落盘完成后立即触发错峰延后的转封装。"""
-        self._flush_deferred(force=True)
-
     def _flush_deferred(self, tick=None, *, force=False):
         """释放已到触发条件或兜底超时的错峰转封装任务，不在锁内执行磁盘或网络 IO。"""
-        if not self._deferred_finishes:
-            return
-        ready, keep = [], []
-        for item in self._deferred_finishes:
-            if force or (tick is not None and tick >= item["deadline"]):
-                ready.append(item)
-            else:
-                keep.append(item)
-        self._deferred_finishes = keep
+        with self._lock:
+            if not self._deferred_finishes:
+                return
+            ready, keep = [], []
+            for item in self._deferred_finishes:
+                if force or (tick is not None and tick >= item["deadline"]):
+                    ready.append(item)
+                else:
+                    keep.append(item)
+            self._deferred_finishes = keep
         for item in ready:
             self._background(item["work"], "录像拼 MP4")
 
@@ -1465,7 +1461,8 @@ class MatchRecorder:
         if defer_remux:
             # 此处有意为之 结算页先停录尾帧 延后重 IO 转封装至回大厅或兜底超时 避免与写库和截图抢盘
             defer_seconds = float((self.rules or {}).get("defer_remux_seconds", DEFER_REMUX_SECONDS))
-            self._deferred_finishes.append({"work": work, "deadline": self.clock() + defer_seconds})
+            with self._lock:
+                self._deferred_finishes.append({"work": work, "deadline": self.clock() + defer_seconds})
         else:
             self._background(work, "录像拼 MP4")
         self.rec = None
