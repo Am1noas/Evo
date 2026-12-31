@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 import re
 import sqlite3
 import threading
@@ -13,6 +12,7 @@ from pathlib import Path
 import account
 import account_store
 import app_settings
+import single_flight
 from paths import DB_PATH
 
 SETTING = "match_sync_account"
@@ -118,9 +118,7 @@ class Sender:
         ack = state["ack"]
 
         def persist():
-            temporary = path.with_suffix(".tmp")
-            temporary.write_text(json.dumps(state, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-            os.replace(temporary, path)
+            single_flight.save_json(path, state)
 
         digests = {key: _digest(record) for key, record in current.items()}
         sent = 0
