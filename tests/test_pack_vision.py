@@ -568,6 +568,51 @@ def thin_crop_safety_checks(out, folder):
         rows == [(1, "稀有", "confirmed")] and not logs)
 
 
+def line_reader_cache_checks(out):
+    def render_line(text, width=260, height=38, color=(235, 235, 235)):
+        canvas = np.zeros((height, width, 3), dtype=np.uint8)
+        cv2.putText(canvas, text, (8, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.72, color, 2, cv2.LINE_AA)
+        return canvas
+
+    rem_19 = render_line("19 REMAINING", color=(40, 100, 220))
+    rem_18 = render_line("18 REMAINING", color=(40, 100, 220))
+    engine = Mock(side_effect=[
+        SimpleNamespace(txts=("19 REMAINING",), scores=(0.99,)),
+        SimpleNamespace(txts=("18 REMAINING",), scores=(0.99,)),
+    ])
+    reader = LineReader(engine)
+    first = reader.read("remaining", rem_19, keep_spaces=True)
+    second = reader.read("remaining", rem_18, keep_spaces=True)
+    out["单数字变化 19 REMAINING -> 18 REMAINING 打破缓存并重新调用 OCR"] = (
+        (first, second) == ("19 REMAINING", "18 REMAINING") and engine.call_count == 2)
+
+    open_18 = render_line("OPEN 18 PACKS")
+    open_19 = render_line("OPEN 19 PACKS")
+    engine = Mock(side_effect=[
+        SimpleNamespace(txts=("OPEN 18 PACKS",), scores=(0.99,)),
+        SimpleNamespace(txts=("OPEN 19 PACKS",), scores=(0.99,)),
+    ])
+    reader = LineReader(engine)
+    first = reader.read("open-button", open_18, keep_spaces=True)
+    second = reader.read("open-button", open_19, keep_spaces=True)
+    out["单数字变化 OPEN 18 PACKS -> OPEN 19 PACKS 打破缓存并重新调用 OCR"] = (
+        (first, second) == ("OPEN 18 PACKS", "OPEN 19 PACKS") and engine.call_count == 2)
+
+    # 静止帧与低幅噪点帧仍命中缓存 宽度变化时重跑 OCR
+    noisy = np.clip(open_19.astype(np.int16) + 12, 0, 255).astype(np.uint8)
+    wider = render_line("OPEN 19 PACKS", width=300)
+    engine = Mock(return_value=SimpleNamespace(txts=("OPEN 19 PACKS",), scores=(0.99,)))
+    reader = LineReader(engine)
+    initial = reader.read("open-button", open_19, keep_spaces=True)
+    same = reader.read("open-button", open_19.copy(), keep_spaces=True)
+    jitter = reader.read("open-button", noisy, keep_spaces=True)
+    hits_before_resize = engine.call_count
+    resized = reader.read("open-button", wider, keep_spaces=True)
+    out["完全静止帧与低幅噪点帧命中缓存不重复调用 OCR，宽度变化时失效缓存"] = (
+        initial == same == jitter == resized == "OPEN 19 PACKS"
+        and hits_before_resize == 1 and engine.call_count == 2)
+
+
 def main():
     print("开箱视觉、单行 OCR 和传家宝识别")
     out = {}
@@ -579,6 +624,7 @@ def main():
     currency_checks(out)
     reward_calibration_checks(out)
     thin_crop_safety_checks(out, folder)
+    line_reader_cache_checks(out)
     real_sample_checks(out)
     real_reward_checks(out)
     real_video_checks(out, folder)
