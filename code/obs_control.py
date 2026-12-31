@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import socket
+import stat
 import struct
 import subprocess
 import threading
@@ -111,6 +112,63 @@ def remux(ffmpeg, source, out, extra=(), *, original=None, faststart=True):
         except OSError as cleanup:
             EVO_LOGI("obs_control", f"录像：转封装临时文件清理失败（{cleanup}）")
         return None, 0
+
+
+def _ffconcat_line(path):
+    escaped = Path(path).as_posix().replace("'", "'\\''")
+    return f"file '{escaped}'\n"
+
+
+def concat_remux(ffmpeg, sources, out, extra=(), *, originals=None, faststart=True):
+    """多分段无损拼接转封装。全部源分段与目标目录同占槽位，成片校验通过后再原子改名。"""
+    token = uuid.uuid4().hex
+    part = out.with_name(f".evo-{token}.part")
+    concat_list = out.with_name(f".evo-{token}.concat.txt")
+    queued = time.monotonic()
+    try:
+        originals = list(originals) if originals is not None else [s.stat() for s in sources]
+        volumes = {orig.st_dev for orig in originals} | {out.parent.stat().st_dev}
+        with _remux_slot(volumes):
+            start = time.monotonic()
+            if any(not same_source(src, orig) for src, orig in zip(sources, originals)):
+                raise ValueError("排队期间原文件已变化")
+            content = "ffconcat version 1.0\n" + "".join(_ffconcat_line(src) for src in sources)
+            concat_list.write_text(content, encoding="utf-8")
+            cmd = [
+                "-n", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(concat_list),
+                "-map", "0:v", "-map", "0:a?", "-c", "copy", *extra,
+            ]
+            if faststart:
+                cmd.extend(["-movflags", "+faststart"])
+            cmd.extend(["-f", "mp4", str(part)])
+            code, err = recorder.run_ffmpeg(ffmpeg, cmd, timeout=1800)
+            EVO_LOGI("obs_control", f"录像：拼接转 MP4 排队 {start - queued:.2f} 秒，处理 {time.monotonic() - start:.2f} 秒（{len(sources)} 段）")
+            if code != 0:
+                raise ValueError(((err or "").strip().splitlines() or [code])[-1])
+            duration = recorder.mp4_duration(part)
+            if not duration or duration <= 0:
+                raise ValueError("成片读不出时长")
+            name, number = out.stem, 1
+            while out.exists() or out.with_suffix(".json").exists() or out.with_suffix(".jpg").exists():
+                out = out.with_name(f"{name}_evo{number}.mp4")
+                number += 1
+            if any(not same_source(src, orig) for src, orig in zip(sources, originals)):
+                raise ValueError("转封装期间原文件已变化")
+            part.rename(out)
+            return out, round(duration, 2)
+    except (OSError, ValueError) as e:
+        kept = "、".join(str(s) for s in sources)
+        EVO_LOGI("obs_control", f"录像：OBS 多分段拼接转不成 MP4（{e}），原分段留在 {kept}")
+        try:
+            part.unlink(missing_ok=True)
+        except OSError as cleanup:
+            EVO_LOGI("obs_control", f"录像：拼接临时文件清理失败（{cleanup}）")
+        return None, 0
+    finally:
+        try:
+            concat_list.unlink(missing_ok=True)
+        except OSError as cleanup:
+            EVO_LOGI("obs_control", f"录像：拼接列表文件清理失败（{cleanup}）")
 
 
 def unlink_with_retry(path, attempts=5, delays=(0.2, 0.4, 0.8, 1.0), *, original=None):
@@ -538,6 +596,19 @@ class ObsClient:
         except ObsError:
             return None
 
+    def split_file_enabled(self):
+        """检查 OBS 是否开启自动分割文件（AdvOut/RecSplitFile），异常或未配置返回 False。"""
+        try:
+            value = self.request("GetProfileParameter", {"parameterCategory": "AdvOut", "parameterName": "RecSplitFile"})
+        except ObsError:
+            return False
+        raw = value.get("parameterValue")
+        if raw is None or raw == "":
+            raw = value.get("defaultParameterValue")
+        if raw is None or raw == "":
+            return False
+        return str(raw).strip().lower() in ("true", "1", "yes", "on")
+
 
 def connect(conf, timeout=3.0):
     """按设置里存的端口、密码连上 OBS（conf：saved_conf 的结果），返回 ObsClient。"""
@@ -611,6 +682,7 @@ def describe(conf, timeout=1.5, settings=None):
     try:
         version = client.request("GetVersion").get("obsVersion") or ""
         fmt = client.record_format()
+        split_file = client.split_file_enabled()
     except ObsError as e:
         return {"ok": False, "text": str(e)}
     finally:
@@ -619,6 +691,8 @@ def describe(conf, timeout=1.5, settings=None):
     if fmt:
         name = FORMAT_NAMES.get(fmt, fmt.upper())
         text += f"，录像格式 {name}" + ("" if fmt == "mp4" else "：录完 Evo 将会转成 MP4")
+    if split_file:
+        text += "；OBS 已开启自动分割文件，Evo 会自动拼接分段，建议在 OBS 设置中关闭以获得更快保存速度"
     return {"ok": True, "text": text}
 
 
@@ -650,9 +724,172 @@ class ObsRecording:
         self.version = ""
         self.lost = False  # 对局中发现 OBS 不录了（玩家停了、OBS 关了）：只说一次
         self.lost_path = None  # 那时 OBS 交出的文件（停下的事件里带着）：一局结束时照常收进 Evo（用户 11-29 定的）
+        self._segments = []
+        self._segment_keys = set()
+        self._file_changed = []
+        self._file_changed_keys = set()
         self._next_status = 0.0
         self._recording_requested_ts = None
         self._stopped_result = None
+
+    @staticmethod
+    def _segment_key(path):
+        return os.path.normcase(os.path.normpath(str(path)))
+
+    def _record_segment(self, path):
+        """按出现顺序去重记录分段路径。"""
+        if not path:
+            return None
+        text = str(path).strip()
+        if not text:
+            return None
+        seg = Path(text)
+        key = self._segment_key(seg)
+        if key not in self._segment_keys:
+            self._segment_keys.add(key)
+            self._segments.append(seg)
+        return seg
+
+    def _drain_file_changed(self, client=None):
+        """从事件缓冲按序提取并消费 RecordFileChanged，避免超 50 条上限被冲掉。"""
+        target = client if client is not None else self.client
+        events = getattr(target, "events", None)
+        if not events:
+            return
+        kept = []
+        for event in events:
+            if event.get("eventType") == "RecordFileChanged":
+                data = event.get("eventData") or {}
+                seg = self._record_segment(data.get("newOutputPath"))
+                if seg is not None:
+                    key = self._segment_key(seg)
+                    if key not in self._file_changed_keys:
+                        self._file_changed_keys.add(key)
+                        self._file_changed.append(seg)
+            else:
+                kept.append(event)
+        target.events = kept
+
+    @classmethod
+    def _is_safe_file(cls, path):
+        """校验普通文件身份，拒绝符号链接和 Windows reparse point。"""
+        try:
+            if path.is_symlink():
+                return None
+            info = os.stat(path, follow_symlinks=False)
+            if cls._is_reparse_stat(info) or not stat.S_ISREG(info.st_mode):
+                return None
+            return info
+        except OSError:
+            return None
+
+    @classmethod
+    def _is_earlier_segment(cls, candidate, reference):
+        """比较两个分段谁更早录制，用于区分 StopRecord 返回首段还是末段。"""
+        cand_stat = cls._is_safe_file(candidate)
+        ref_stat = cls._is_safe_file(reference)
+        if cand_stat is not None and ref_stat is not None:
+            cand_birth = getattr(cand_stat, "st_birthtime", None)
+            ref_birth = getattr(ref_stat, "st_birthtime", None)
+            if cand_birth is not None and ref_birth is not None and cand_birth != ref_birth:
+                return cand_birth < ref_birth
+            if cand_stat.st_mtime_ns != ref_stat.st_mtime_ns:
+                return cand_stat.st_mtime_ns < ref_stat.st_mtime_ns
+        return candidate.name < reference.name
+
+    def _find_initial_segment(self, first_changed, exclude=()):
+        """RecordFileChanged 只报后续分段，结合录制目录与开录时间窗定位唯一首段。"""
+        parent = first_changed.parent
+        try:
+            parent_info = os.stat(parent, follow_symlinks=False)
+        except OSError:
+            return None
+        if self._is_reparse_stat(parent_info) or not parent.is_dir():
+            return None
+        suffix = first_changed.suffix.lower()
+        requested_ts = self._recording_requested_ts
+        first_stat = self._is_safe_file(first_changed)
+        first_birth = getattr(first_stat, "st_birthtime", None) if first_stat is not None else None
+        first_mtime = first_stat.st_mtime if first_stat is not None else None
+        found = []
+        try:
+            with os.scandir(parent) as it:
+                for entry in it:
+                    candidate = Path(entry.path)
+                    if self._segment_key(candidate) in exclude:
+                        continue
+                    candidate_stem, candidate_suffix = os.path.splitext(entry.name)
+                    if candidate_suffix.lower() != suffix:
+                        continue
+                    if "replay" not in first_changed.stem.lower() and "replay" in candidate_stem.lower():
+                        continue
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        info = entry.stat(follow_symlinks=False)
+                        if self._is_reparse_stat(info) or not entry.is_file(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    if info.st_size <= 0:
+                        continue
+                    if requested_ts is not None:
+                        birth = getattr(info, "st_birthtime", None)
+                        if birth is not None and birth < requested_ts:
+                            continue
+                        if info.st_mtime < requested_ts:
+                            continue
+                    if first_birth is not None:
+                        birth = getattr(info, "st_birthtime", None)
+                        if birth is not None and birth > first_birth + 0.5:
+                            continue
+                    elif first_mtime is not None and info.st_mtime > first_mtime + 0.5:
+                        continue
+                    found.append(candidate)
+                    if len(found) > 1:
+                        return None
+        except OSError:
+            return None
+        return found[0] if len(found) == 1 else None
+
+    def _collect_segments(self, stop_path):
+        """汇总本次录制全部分段，补全 obs-websocket 5.x 缺失首段并按录制时序保序。"""
+        changed = list(self._file_changed)
+        if not changed:
+            ordered = list(self._segments)
+            if stop_path:
+                seg = self._record_segment(stop_path)
+                if seg is not None and seg not in ordered:
+                    ordered.append(seg)
+            return ordered
+        stop_seg = Path(str(stop_path).strip()) if stop_path and str(stop_path).strip() else None
+        changed_keys = {self._segment_key(p) for p in changed}
+        ordered = list(changed)
+        has_initial = False
+        for seg in self._segments:
+            key = self._segment_key(seg)
+            if key not in changed_keys:
+                ordered.insert(0, seg)
+                changed_keys.add(key)
+                has_initial = True
+        if stop_seg is not None:
+            stop_key = self._segment_key(stop_seg)
+            if stop_key not in changed_keys:
+                # StopRecord 在不同 OBS 版本可能返回首段或末段 按文件时间决定排位
+                if self._is_earlier_segment(stop_seg, ordered[0]):
+                    ordered.insert(0, stop_seg)
+                    has_initial = True
+                else:
+                    ordered.append(stop_seg)
+                changed_keys.add(stop_key)
+        if not has_initial:
+            initial = self._find_initial_segment(changed[0], exclude=changed_keys)
+            if initial is not None:
+                ordered.insert(0, initial)
+                changed_keys.add(self._segment_key(initial))
+        self._segments = list(ordered)
+        self._segment_keys = set(changed_keys)
+        return ordered
 
     def start(self, apex_pid=None):
         """让 OBS 开始录，记下 OBS 开始录的时刻（事件都从这一刻算）。录不了抛 recorder.RecordingUnavailable。"""
@@ -677,6 +914,8 @@ class ObsRecording:
             if state.get("outputState") != STARTED:  # 开始了马上又停了：编码器开不了之类，OBS 自己会弹提示
                 raise recorder.RecordingUnavailable("OBS 开始录失败了：看 OBS 弹出的提示")
             done = client.request("GetRecordStatus").get("outputDuration") or 0  # 已经录了几毫秒
+            self._record_segment(state.get("outputPath"))
+            self._drain_file_changed(client)
             self.t0 = self.clock() - done / 1000
         except ObsError as e:
             client.close()
@@ -723,14 +962,18 @@ class ObsRecording:
             return
         self._next_status = time.monotonic() + self.STATUS_SECONDS
         try:
-            active = self.client.request("GetRecordStatus", timeout=3).get("outputActive")
+            status = self.client.request("GetRecordStatus", timeout=3)
+            active = status.get("outputActive")
         except ObsError as e:
+            self._drain_file_changed(self.client)
             active, why = False, str(e)
         else:
+            self._drain_file_changed(self.client)
             why = "在 OBS 里被停了"
         if not active:
             self.lost = True
             self.lost_path = self._stopped_path()
+            self._drain_file_changed(self.client)
             EVO_LOGI("obs_control", f"录像：OBS 不录了（{why}），这一局后面的录不到" + ("，录到的那段照常存" if self.lost_path else ""))
 
     def _stopped_path(self):
@@ -752,13 +995,14 @@ class ObsRecording:
         if client is None:
             return None
         if self.lost:
+            self._drain_file_changed(client)
             client.close()
             return self.lost_path
         path = None
         try:
-            path = client.request("StopRecord", timeout=30).get("outputPath")
+            stop_path = client.request("StopRecord", timeout=30).get("outputPath")
             stopped = client.wait_event("RecordStateChanged", lambda d: d.get("outputState") == STOPPED, timeout=30)
-            path = path or stopped.get("outputPath")
+            path = stop_path or stopped.get("outputPath")
         except ObsError as e:
             early = client.find_event("RecordStateChanged", lambda d: d.get("outputState") == STOPPED)
             if not path and early and early.get("outputPath"):  # 刚在 OBS 里被停了、还没轮到问：照常收那段
@@ -766,6 +1010,7 @@ class ObsRecording:
             else:
                 EVO_LOGI("obs_control", f"录像：让 OBS 停下时出错（{e}）")
         finally:
+            self._drain_file_changed(client)
             client.close()
         return Path(path) if path else None
 
@@ -874,19 +1119,56 @@ class ObsRecording:
         """让 OBS 停下，把它录的文件原样转成 MP4 存进 Evo 的保存位置、写 .json，删掉 OBS 那边的原文件。
         返回 MP4 的路径；没录到、转不成返回 None（转不成时原文件留在 OBS 那边）。"""
         raw, ended = self.stop_recording()
-        source = self._resolve_output(raw)
-        if source is None or not source.is_file():
-            EVO_LOGI("obs_control", "录像：OBS 没有交出录好的文件" + (f"（{raw}）" if raw else ""))
-            return None
-        if source != raw:
-            EVO_LOGI("obs_control", f"录像：原位置找不到文件，已从相邻位置找回 {source}")
-        original = source.stat()
-        if original.st_size == 0:  # 刚开始录 OBS 就没了（它每隔几秒才往文件里写一次）：什么都没录到，空文件删掉
-            removed, e = unlink_with_retry(source, attempts=1, original=original)
-            if not removed:
-                EVO_LOGI("obs_control", f"录像：OBS 那边的空文件删不掉（{e.strerror or e}），还在 {source}")
-            EVO_LOGI("obs_control", "录像：OBS 什么都没录到（刚开始录就停了）")
-            return None
+        raw_segments = self._collect_segments(raw)
+        sources, originals, empty_sources = [], [], []
+        if len(raw_segments) <= 1:
+            one_raw = raw_segments[0] if raw_segments else raw
+            source = self._resolve_output(one_raw)
+            if source is None or not source.is_file():
+                EVO_LOGI("obs_control", "录像：OBS 没有交出录好的文件" + (f"（{one_raw}）" if one_raw else ""))
+                return None
+            if source != one_raw:
+                EVO_LOGI("obs_control", f"录像：原位置找不到文件，已从相邻位置找回 {source}")
+            original = source.stat()
+            if original.st_size == 0:  # 刚开始录 OBS 就没了（它每隔几秒才往文件里写一次）：什么都没录到，空文件删掉
+                removed, e = unlink_with_retry(source, attempts=1, original=original)
+                if not removed:
+                    EVO_LOGI("obs_control", f"录像：OBS 那边的空文件删不掉（{e.strerror or e}），还在 {source}")
+                EVO_LOGI("obs_control", "录像：OBS 什么都没录到（刚开始录就停了）")
+                return None
+            sources, originals = [source], [original]
+        else:
+            seen_resolved = set()
+            for raw_seg in raw_segments:
+                resolved = self._resolve_output(raw_seg)
+                if resolved is None:
+                    EVO_LOGI("obs_control", f"录像：OBS 分段文件不存在（{raw_seg}），跳过该分段")
+                    continue
+                if resolved != raw_seg:
+                    EVO_LOGI("obs_control", f"录像：原位置找不到文件，已从相邻位置找回 {resolved}")
+                key = os.path.normcase(os.path.normpath(str(resolved)))
+                if key in seen_resolved:
+                    continue
+                seen_resolved.add(key)
+                seg_stat = self._is_safe_file(resolved)
+                if seg_stat is None:
+                    EVO_LOGI("obs_control", f"录像：OBS 分段路径安全校验未通过（疑似符号链接或重解析点），已取消拼接（{resolved}）")
+                    return None
+                if seg_stat.st_size == 0:
+                    empty_sources.append((resolved, seg_stat))
+                    continue
+                sources.append(resolved)
+                originals.append(seg_stat)
+            if not sources:
+                for empty_path, empty_stat in empty_sources:
+                    removed, e = unlink_with_retry(empty_path, attempts=1, original=empty_stat)
+                    if not removed:
+                        EVO_LOGI("obs_control", f"录像：OBS 那边的空文件删不掉（{e.strerror or e}），还在 {empty_path}")
+                if empty_sources:
+                    EVO_LOGI("obs_control", "录像：OBS 什么都没录到（刚开始录就停了）")
+                else:
+                    EVO_LOGI("obs_control", "录像：OBS 没有交出录好的文件" + (f"（{raw}）" if raw else ""))
+                return None
         info = info or {}
         label = "_".join(recorder.safe_name(info[k]) for k in ("mode", "legend") if info.get(k))
         folder = self.out_dir / self.started.strftime("%Y-%m")
@@ -894,8 +1176,12 @@ class ObsRecording:
         out = folder / f"{self.started:%Y-%m-%d_%H%M%S}{'_' + label if label else ''}.mp4"
         # 此处有意为之 仅高光临时母片剪后即删 跳过 faststart 省去二次整文件读写 尾部 moov 可直接跳转读取
         faststart = info.get(highlights.MODE_KEY) != "highlights"
-        out, duration = remux(self.ffmpeg, source, out, self.remux_extra(),
-                              original=original, faststart=faststart)
+        if len(sources) == 1:
+            out, duration = remux(self.ffmpeg, sources[0], out, self.remux_extra(),
+                                  original=originals[0], faststart=faststart)
+        else:
+            out, duration = concat_remux(self.ffmpeg, sources, out, self.remux_extra(),
+                                         originals=originals, faststart=faststart)
         if out is None:
             return None
         size_mb = out.stat().st_size / 2 ** 20
@@ -905,8 +1191,9 @@ class ObsRecording:
             "first_frame": 0.0,  # 事件的时刻从 OBS 开始录算起，就是 MP4 里的位置
             "events": list(self.events), "outages": [], "hud_changes": list(self.hud_changes),
             "options": {"source": "obs"}, "encoder": None, "b_frames": None,
-            "size": list(self.size) if self.size and all(self.size) else None, "bitrate": None, "parts": 1, "audio": None,
-            "obs": {"version": self.version, "file": source.name},
+            "size": list(self.size) if self.size and all(self.size) else None, "bitrate": None,
+            "parts": len(sources), "audio": None,
+            "obs": {"version": self.version, "file": sources[0].name},
         }
         extra = dict(self.meta_extra())
         meta["obs"].update(extra.pop("obs", {}))
@@ -925,9 +1212,13 @@ class ObsRecording:
             meta["black"] = True
         recorder.make_thumbnail(self.ffmpeg, out, recorder.thumbnail_time(meta["events"], meta["duration"]))
         recorder.write_sidecar(out, meta)
-        self._remove_source(source, original)
+        for src, orig in zip(sources, originals):
+            self._remove_source(src, orig)
+        for empty_path, empty_stat in empty_sources:
+            self._remove_source(empty_path, empty_stat)
         early = f"，OBS 中途被停了，只有前 {meta['duration']:.0f} 秒" if self.lost else ""
-        EVO_LOGI("obs_control", f"录像：存好了 {out}（{self.LABEL} 录的，原样转成 MP4，{size_mb:.0f} MB，{len(meta['events'])} 个事件{early}）")
+        mode_desc = f"拼接 {len(sources)} 段转成 MP4" if len(sources) > 1 else "原样转成 MP4"
+        EVO_LOGI("obs_control", f"录像：存好了 {out}（{self.LABEL} 录的，{mode_desc}，{size_mb:.0f} MB，{len(meta['events'])} 个事件{early}）")
         if meta.get("black"):
             EVO_LOGI("obs_control", f"录像：这一局录出来整段是黑的（抽了 {black['frames']} 帧都是黑的，声音不受影响）。{self.black_hint()}")
         return out
@@ -949,11 +1240,18 @@ class ObsRecording:
 
     def abort(self):
         """不要这一段了（靶场，见 match_recording）：让 OBS 停下，删掉它录的文件（含插件移走重命名的唯一候选）。"""
-        source = self._resolve_output(self._stop())
-        if source is not None:
-            try:
-                original = source.stat()
-            except OSError as e:
-                EVO_LOGI("obs_control", f"录像：无法核对要丢弃的原文件（{e}），跳过删除")
-                return
+        raw = self._stop()
+        seen = set()
+        for item in self._collect_segments(raw):
+            source = self._resolve_output(item)
+            if source is None:
+                continue
+            key = os.path.normcase(os.path.normpath(str(source)))
+            if key in seen:
+                continue
+            seen.add(key)
+            original = self._is_safe_file(source)
+            if original is None:
+                EVO_LOGI("obs_control", f"录像：无法核对要丢弃的原文件（{source}），跳过删除")
+                continue
             self._remove_source(source, original)
