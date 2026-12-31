@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 
+from _bootstrap import evo_log_list
 import fake_game  # 先设临时数据目录
 from fake_game import BLACK, load, report
 
@@ -322,7 +323,7 @@ def saved_title_checks(out, folder):
     blank = BLACK[:1080, :1920]
     now = datetime(2026, 12, 11, 12)
     with closing(storage.connect(":memory:")) as conn:
-        watcher = PackWatcher(engine, conn, Mock(), folder=folder, log_path=folder / "saved-title.log", roi_resolver=resolver)
+        watcher = PackWatcher(engine, conn, folder=folder, log_path=folder / "saved-title.log", roi_resolver=resolver)
         for width, height in ((215, 1), (216, 1), (441, 2), (200, 4)):
             frame = blank.copy()
             frame[80:80 + height, 75:75 + width] = 255
@@ -497,9 +498,9 @@ def real_video_checks(out, folder):
             fps = cap.get(cv2.CAP_PROP_FPS)
             root = folder / name
             engine = ocr.LazyEngine(ocr.SMALL_CROP_PARAMS)
-            logs = []
+            logs = evo_log_list()
             with closing(storage.connect(root / "evo.db")) as conn:
-                watcher = PackWatcher(engine, conn, logs.append, folder=root / "receipts",
+                watcher = PackWatcher(engine, conn, folder=root / "receipts",
                                       log_path=root / "packs.log")
                 frame_number, due = 0, 0.0
                 while cap.grab():
@@ -547,9 +548,9 @@ def thin_crop_safety_checks(out, folder):
     # 模拟坏帧之后，后续正常选择页与奖励页仍能入库确认。
     now = datetime(2026, 12, 11, 18, 16)
     frame = BLACK[::4, ::4].copy()
-    logs = []
+    logs = evo_log_list()
     with closing(storage.connect(folder / "thin-safety.db")) as conn:
-        watcher = PackWatcher(engine, conn, logs.append, folder=folder / "thin-receipts",
+        watcher = PackWatcher(engine, conn, folder=folder / "thin-receipts",
                               log_path=folder / "thin-packs.log")
         watcher.detector.reader.read_suffixes("probe", np.full((1, 216, 3), 255, dtype=np.uint8))
         sequence = (

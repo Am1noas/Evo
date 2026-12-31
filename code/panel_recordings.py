@@ -63,7 +63,6 @@
 import atexit
 import ctypes
 import json
-import logging
 import os
 import re
 import secrets
@@ -100,10 +99,10 @@ import recording_waveform
 import storage
 from panel_common import LEGEND_ICONS, account_view, db_path, match_visible, screen_size, selected_account_id
 from paths import DATA_DIR, EXE_DIR, local_absolute
+from evo_log import EVO_LOGI, EVO_LOGW
 
 # 写进数据文件夹的 logs/evo.log（evo_app 设好的）。不用 Flask 的 current_app.logger：它只输出到控制台，安装版没有控制台，
 # 写了等于没写（2026-11-29：5060 的玩家升到 0.7.5 检测不过，发来的 evo.log 里看不到原因）
-log = logging.getLogger("evo")
 
 bp = Blueprint("recordings", __name__)
 panel_duo.register(bp)
@@ -969,7 +968,7 @@ def claim_unowned():
             skipped_out=skipped, busy_out=busy,
         )
     except OSError as err:
-        log.warning("录像：认领未归属录像失败：%s", err)
+        EVO_LOGW("panel_recordings", "录像：认领未归属录像失败：%s", err)
         flash("认领未归属录像失败：录像目录可能正忙或无写入权限，请稍后重试。", "error")
         return redirect(list_back())
     if moved:
@@ -1192,7 +1191,7 @@ def favorite_for_match(match_id, enabled, choice=None, expected_id=None):
         if not updated:
             return {"warning": "战绩收藏已更新。录像或收藏状态已变化，请到录像页确认。"}
     except OSError as e:
-        log.warning("录像：随对局更新收藏失败：%s", e)
+        EVO_LOGW("panel_recordings", "录像：随对局更新收藏失败：%s", e)
         return {"warning": "战绩收藏已更新，但更新录像收藏失败，请到录像页重试。"}
     return {}
 
@@ -1208,7 +1207,7 @@ def favorite():
             session["recording_favorite"] = {"group": request.form["g"], "enabled": state == "1"}
             return redirect(back)
     except OSError as e:
-        log.warning("录像：收藏状态保存失败：%s", e)
+        EVO_LOGW("panel_recordings", "录像：收藏状态保存失败：%s", e)
         flash("没能保存收藏状态，录像目录可能正忙，请稍后重试。", "error")
     else:
         flash("找不到这局录像（可能已经删掉了）。", "error")
@@ -1300,7 +1299,7 @@ def save_clips():
     if highlights.existing(path, edits=False):  # 自己剪过（快速剪辑）不算存过高光
         return done("这一局已经存过高光了", error=True)
     try:
-        clips = highlights.save(_ffmpeg(), path, highlights.choices(app_settings.load()), log=lambda line: None)
+        clips = highlights.save(_ffmpeg(), path, highlights.choices(app_settings.load()))
     except highlights.HighlightError as e:
         return done(f"没存成：{e}", error=True)
     if not clips:
@@ -1323,7 +1322,7 @@ def save_edit():
     except ValueError:
         pieces = None
     try:
-        out = highlights.save_edit(_ffmpeg(), path, pieces, log=lambda line: None)
+        out = highlights.save_edit(_ffmpeg(), path, pieces)
     except highlights.HighlightError as e:
         return jsonify({"ok": False, "error": f"没剪成：{e}"}), 400
     _invalidate_entries_cache()
@@ -1357,7 +1356,7 @@ def merge_clips():
             return jsonify({"ok": False, "error": "找不到所选的录像片段（可能已经删掉了）"}), 404
         paths.append(path)
     try:
-        out = highlights.merge_clips(_ffmpeg(), paths, log=lambda line: None)
+        out = highlights.merge_clips(_ffmpeg(), paths)
     except highlights.HighlightError as e:
         return jsonify({"ok": False, "error": f"没合上：{e}"}), 400
     _invalidate_entries_cache()
@@ -1647,7 +1646,7 @@ def _clear_empty_favorite(full):
             if recorder.is_favorite(group) and not group.is_file() and not highlights.has_group_clip(group):
                 recorder.set_favorite(group, False)
     except OSError as e:
-        log.warning("录像：没能移除已删除录像的收藏标记：%s", e)
+        EVO_LOGW("panel_recordings", "录像：没能移除已删除录像的收藏标记：%s", e)
 
 
 @bp.post("/recordings/delete")
@@ -1758,7 +1757,7 @@ def delete_many():
         failed += not whole
     aside = _range_aside(favorites, cuts)
     if done or failed:
-        log.info("录像：%s %d 局，%d 局有文件删不掉，腾出 %s", "删除筛选结果" if protect else "批量删除", done, failed,
+        EVO_LOGI("panel_recordings", "录像：%s %d 局，%d 局有文件删不掉，腾出 %s", "删除筛选结果" if protect else "批量删除", done, failed,
                  size_text(freed))
     if failed:
         flash(f"删掉了 {done} 局录像（共 {size_text(freed)}）；{failed} 局有文件删不掉（录像目录可能正忙，或文件被占用），还留着。"
@@ -1897,7 +1896,7 @@ def delete_range():
     else:
         text = "没有删掉录像：这段时间的录像可能已经删掉了。"
     text += aside
-    log.info("录像：按日期清理 %s 到 %s，删了 %d 局，%d 局没删干净，腾出 %s", start, end, done, failed, size_text(freed))
+    EVO_LOGI("panel_recordings", "录像：按日期清理 %s 到 %s，删了 %d 局，%d 局没删干净，腾出 %s", start, end, done, failed, size_text(freed))
     if is_fetch:
         return jsonify({"ok": not failed, "text": text, "count": done, "size": freed})
     flash(text, "ok" if done else "error")
@@ -1949,7 +1948,7 @@ def show():
             if not _open_file_location(path):
                 flash("已打开录像所在文件夹，但 Windows 未能选中该文件。", "error")
     except OSError:
-        log.warning("录像：打不开录像位置", exc_info=True)
+        EVO_LOGW("panel_recordings", "录像：打不开录像位置", exc_info=True)
         flash("无法打开录像位置，请检查录像保存目录是否可用。", "error")
     return redirect(back)
 
@@ -1989,13 +1988,13 @@ def check_encoders(obs_dir):
     N 卡驱动太旧时不显示成"AMD 显卡"，照样说驱动太旧（反馈版 #102）。
     每次检测都在 evo.log 里写一行（check_log_text）：玩家说检测不过时，发来日志就看得出 OBS 列了哪些。"""
     rules = recorder.load_rules()
-    result = obs_engine.probe(obs_dir, log=log.warning, fresh=True)
+    result = obs_engine.probe(obs_dir, fresh=True)
     if result.get("busy"):
         # 锁超时时不覆盖 CHECK_KEY 避免把已有检测结果清成无可用编码器
         found = {"obs": str(obs_dir), "version": CHECK_VERSION, "encoders": [], "busy": True, "why": OBS_BUSY}
         for codec in rules["encoders"]:
             found[codec] = None
-        log.warning(check_log_text(found, rules))
+        EVO_LOGW("panel_recordings", check_log_text(found, rules))
         return found
     where = obs_engine.obs_gpu(obs_dir, obs_engine.monitor_of(None))  # 和开录时一样（图形设置给 OBS 选过显卡时照那块）
     gpu = where["gpu"]
@@ -2013,7 +2012,10 @@ def check_encoders(obs_dir):
             found["why"] = DRIVER_TOO_OLD.format(result["driver"])
         elif not result["started"]:
             found["why"] = "内置 OBS 启动不了，请重新安装 Evo 试试"
-    (log.info if found.get(recorder.FALLBACK_CODEC) else log.warning)(check_log_text(found, rules))
+    if found.get(recorder.FALLBACK_CODEC):
+        EVO_LOGI("panel_recordings", check_log_text(found, rules))
+    else:
+        EVO_LOGW("panel_recordings", check_log_text(found, rules))
     app_settings.set_value(CHECK_KEY, found)
     return found
 
@@ -2496,10 +2498,9 @@ class RecordingTest:
             try:
                 folder = Path(tempfile.mkdtemp(prefix=self.prefix, dir=RECORD_TEST_DIR))
             except OSError as e:
-                log.info("试录结果：失败：无法创建临时目录（%s）", e)
+                EVO_LOGI("panel_recordings", "试录结果：失败：无法创建临时目录（%s）", e)
                 return "无法创建试录的临时目录"
-            self.check = obs_engine.RecordingCheck(app_settings.load(), folder, DATA_DIR,
-                                                   obs_dir=_obs_dir(), log=log.info)
+            self.check = obs_engine.RecordingCheck(app_settings.load(), folder, DATA_DIR, obs_dir=_obs_dir())
             self.check.start()
             return None
 
@@ -2557,7 +2558,7 @@ class RecordingTest:
         if check is not None and check.is_alive() and not already_closing:
             check.join(timeout=wait)
             if check.is_alive():
-                log.warning("试录：退出时等待试录收尾超时（%.1f 秒），跳过等待", wait)
+                EVO_LOGW("panel_recordings", "试录：退出时等待试录收尾超时（%.1f 秒），跳过等待", wait)
         keep = check.folder if check is not None and check.is_alive() else None
         self.clean(keep=keep)
 
@@ -2904,7 +2905,7 @@ def open_record_test_folder():
     try:
         _open_file_location(path.resolve())
     except OSError:
-        log.warning("试录：打不开试录所在目录", exc_info=True)
+        EVO_LOGW("panel_recordings", "试录：打不开试录所在目录", exc_info=True)
         return jsonify({"ok": False, "error": "无法打开试录所在目录"})
     return jsonify({"ok": True})
 

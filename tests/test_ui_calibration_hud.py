@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from _bootstrap import capture_evo_logs
 from test_ui_calibration_lobby import MarkerOCR, NO_BARS
 
 import cv2
@@ -169,9 +170,10 @@ class HudCalibrationTests(unittest.TestCase):
             hud = Hud(self.engine)
             manager.buffer_hud_frame(self.frame, hud=hud, in_match=True, now_ts=0)
             with (patch("ui_calibration.hud_calibrate.auto_calibrate_hud", side_effect=OSError("校准失败")),
-                  patch.object(manager, "log") as log):
+                  capture_evo_logs() as logs):
                 self.assertIsNone(manager.maybe_calibrate_buffered_hud())
-                log.assert_called_once()
+                self.assertEqual(len(logs), 1)
+                self.assertIn("校准失败", logs[0])
             self.assertEqual(manager._hud_frames, [])
             self.assertIsNone(manager._hud_last_frame)
             manager.buffer_hud_frame(self.frame, hud=hud, in_match=True, now_ts=10)

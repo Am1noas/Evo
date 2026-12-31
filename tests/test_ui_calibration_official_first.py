@@ -303,7 +303,7 @@ class OfficialFirstTests(unittest.TestCase):
         self.store.save(legacy_4_3)
         resolver = self.resolver()
         state_path = self.root / "state.json"
-        manager = LiveCalibrationManager(store=self.store, resolver=resolver, engine=object(), log=Mock(),
+        manager = LiveCalibrationManager(store=self.store, resolver=resolver, engine=object(),
                                          state_path=state_path)
 
         self.assertFalse(matches_profile_aspect(legacy_4_3, 16 / 9))
@@ -330,7 +330,7 @@ class OfficialFirstTests(unittest.TestCase):
 
         qhd = (2560, 1440)
         frame = np.zeros((*qhd[::-1], 3), np.uint8)
-        manager = LiveCalibrationManager(store=self.store, resolver=self.resolver(), engine=object(), log=Mock(),
+        manager = LiveCalibrationManager(store=self.store, resolver=self.resolver(), engine=object(),
                                          state_path=self.root / "state.json")
         manager._automatic_aspect = True
         manager._last_size = qhd
@@ -364,7 +364,7 @@ class RepeatSaveTests(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="evo-repeat-")))
         store = ProfileStore(root / "ui_calibration")
         resolver = RoiResolver(store, official_first=True)
-        manager = LiveCalibrationManager(store=store, resolver=resolver, engine=object(), log=Mock(),
+        manager = LiveCalibrationManager(store=store, resolver=resolver, engine=object(),
                                          state_path=root / "state.json")
         frame = np.zeros((1080, 1920, 3), np.uint8)
         manager.on_frame(frame, language="en", aspect=WIDE, inspect_video_config=False)
@@ -402,7 +402,7 @@ class XpVisitTests(unittest.TestCase):
         self.rp = self.enterContext(patch("live_collect.read_rp", return_value=(None, {})))
         self.final = self.enterContext(patch("live_collect.read_xp", return_value=({"rp_delta": None}, ["missing"])))
         self.watcher = live_collect.ScreenWatcher(Mock(), {"screens": {"xp": {"label": "xp"}}},
-            game_lang.load("xp.json", "zh-CN"), {}, {}, Mock(), self.folder, Mock(), keep_all=False)
+            game_lang.load("xp.json", "zh-CN"), {}, {}, Mock(), self.folder, keep_all=False)
         self.report = self.watcher.on_xp_official = Mock()
 
     def visit(self, frames):
@@ -456,7 +456,7 @@ class SummaryOrderTests(unittest.TestCase):
         self.enterContext(patch("live_collect.is_champion", return_value=False))
 
     def watcher(self):
-        return live_collect.SummaryWatcher(Mock(), self.cfg, self.conn, Mock(info={}, match_id=None), self.root, Mock(),
+        return live_collect.SummaryWatcher(Mock(), self.cfg, self.conn, Mock(info={}, match_id=None), self.root,
                                            10, roi_resolver=self.resolver)
 
     def readings(self, official_ok):
@@ -529,14 +529,14 @@ class LobbyOrderTests(unittest.TestCase):
         bad = dict.fromkeys(good)
         rois = {"lobby_panel": (1, 2, 3, 4)}
         official = Mock()
-        watcher = LobbyWatcher(reader, Mock(player_name=None), None, Mock(), on_official=official)
+        watcher = LobbyWatcher(reader, Mock(player_name=None), None, on_official=official)
         reader.read.side_effect = lambda frame, field_rois=None: good if field_rois is None else bad
         with patch("lobby.storage.save_lobby"), patch("calibration.calibrate"):
             for _ in range(2):
                 watcher.update("lobby", "frame", datetime(2026, 12, 11, 20), field_rois=rois)
         self.assertTrue(all(call.kwargs.get("field_rois") is None for call in reader.read.call_args_list))
         official.assert_called_once_with("frame", True)
-        watcher = LobbyWatcher(reader, Mock(player_name=None), None, Mock(), on_official=official)
+        watcher = LobbyWatcher(reader, Mock(player_name=None), None, on_official=official)
         reader.read.reset_mock()
         reader.read.side_effect = lambda frame, field_rois=None: bad if field_rois is None else good
         with patch("lobby.storage.save_lobby"), patch("calibration.calibrate"):

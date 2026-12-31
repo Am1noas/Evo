@@ -20,6 +20,7 @@ import threading
 import time
 
 import game_detect
+from evo_log import EVO_LOGI, EVO_LOGW
 import pack_storage
 import platform_account
 
@@ -1136,9 +1137,8 @@ class PlatformSession:
     POLL_SECONDS = 10.0
     RETRY_BACKOFF_SECONDS = 30.0
 
-    def __init__(self, conn, *, log=None, clock=time.monotonic, detector=None):
+    def __init__(self, conn, *, clock=time.monotonic, detector=None):
         self.conn = conn
-        self.log = log or (lambda _msg: None)
         self.clock = clock
         self.detector = detector or platform_account.detect_current_account
         self.identity = None
@@ -1159,7 +1159,7 @@ class PlatformSession:
                 self.conn, detected, player_name=player_name, defer_without_name=defer_without_name
             )
         except sqlite3.Error as err:
-            self.log(f"平台账号：写入档案失败，暂按游戏名记录（{err}）")
+            EVO_LOGW("game_accounts", f"平台账号：写入档案失败，暂按游戏名记录（{err}）")
             self.identity = None
             self.account_id = None
             self._pending_identity = None
@@ -1183,7 +1183,7 @@ class PlatformSession:
         if changed:
             short = detected.identity_key.split(":", 1)[1][:6]
             label = PLATFORM_LABELS.get(detected.platform, detected.platform)
-            self.log(f"平台账号：已锁定 {label} 档案 #{acct_id}（{short}）")
+            EVO_LOGI("game_accounts", f"平台账号：已锁定 {label} 档案 #{acct_id}（{short}）")
         return self.account_id, self.identity, changed
 
     def ensure_resolved(self, player_name=None):

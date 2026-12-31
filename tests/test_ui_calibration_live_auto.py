@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
+from _bootstrap import evo_log_list
 import fake_game
 from fake_game import CODE, FakeCamera, run_collect
 from test_ui_calibration_anchors import summary_image
@@ -87,8 +88,8 @@ class LiveAutoTests(unittest.TestCase):
         self.state_path = folder / "state.json"
         self.store = ProfileStore(folder / "profiles-root")
         self.resolver = RoiResolver(self.store)
-        self.logs = []
-        self.manager = LiveCalibrationManager(self.store, self.resolver, log=self.logs.append, state_path=self.state_path)
+        self.logs = evo_log_list()
+        self.manager = LiveCalibrationManager(self.store, self.resolver, state_path=self.state_path)
         self.enterContext(patch.object(layout, "bars", return_value=None))
         self.enterContext(patch.object(layout, "game_aspect", return_value=None))
 
@@ -144,10 +145,9 @@ class LiveAutoTests(unittest.TestCase):
             xp_engine.mark(xp_frame, box["alternates"][0] if name == "progress" else box, value, top=0.23)
         frames = {"存活": alive, "末帧": latest, "经验值页": xp_frame}
 
-        def manager(*, engine, on_milestone, log, **kwargs):
+        def manager(*, engine, on_milestone, **kwargs):
             self.manager.engine = engine
             self.manager.on_milestone = on_milestone
-            self.manager.log = log
             return self.manager
 
         def fit_hud(samples, **kwargs):
@@ -395,7 +395,7 @@ class LiveAutoTests(unittest.TestCase):
         ready = build_calibration_status(self.store, self.state_path)
         self.assertTrue(ready["core_ready"])
         self.assertFalse(ready["needs_ranked_calibration"])
-        restarted = LiveCalibrationManager(self.store, state_path=self.state_path, log=self.logs.append)
+        restarted = LiveCalibrationManager(self.store, state_path=self.state_path)
         restarted.on_frame(frame, language="en", aspect=4 / 3)
         self.assertEqual(self.logs[-1], "检测到非官方适配画面比例 16:11，已切换至该比例的已存校准区域")
 
