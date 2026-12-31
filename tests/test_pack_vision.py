@@ -14,6 +14,7 @@ from _bootstrap import evo_log_list
 import fake_game  # 先设临时数据目录
 from fake_game import BLACK, load, report
 
+import layout
 import ocr
 import paths
 import storage
@@ -569,6 +570,97 @@ def thin_crop_safety_checks(out, folder):
         rows == [(1, "稀有", "confirmed")] and not logs)
 
 
+def ultrawide_layout_mapping_checks(out):
+    """验证带鱼屏（拉伸、左右黑边、原生 32:9）经 layout.Mapping 后的开箱识别与坐标回映。"""
+    # 1. 16:9 全屏拉伸至 32:9（5120×1440，2.0× 横向拉伸）与 21:9（3440×1440）
+    base_16x9 = BLACK.copy()
+    base_16x9[1200:1204, 1272:1740] = (225, 225, 225)
+    base_16x9[1316:1320, 1300:1712] = (138, 136, 152)
+    base_16x9[1090:1110, 1420:1540] = (200, 80, 70)
+    stretched_32x9 = cv2.resize(base_16x9, (5120, 1440), interpolation=cv2.INTER_LINEAR)
+    raw_btn = find_button(stretched_32x9)
+    mapped_btn = find_button(stretched_32x9, aspect=16 / 9)
+    detector = PackScreenDetector(Mock())
+    texts = {"open-button": "开启2个", "type": "稀有"}
+    with patch.object(detector.reader, "read", side_effect=lambda name, *_a, **_kw: texts.get(name, "")):
+        chosen = detector.read(stretched_32x9, aspect=16 / 9)
+        btn_roi = detector.last_discovered_rois.get("pack_button")
+    out["16:9 拉伸至 32:9（2.0×）按 layout.Mapping 找回开启按钮并映射回原图坐标"] = (
+        (raw_btn is None or raw_btn.right < 3200) and mapped_btn is not None
+        and abs(mapped_btn.left - 2544) <= 6 and abs(mapped_btn.right - 3480) <= 6
+        and abs(mapped_btn.top - 1200) <= 2 and abs(mapped_btn.bottom - 1316) <= 2
+        and chosen == Screen("chooser", 2, "稀有")
+        and btn_roi is not None and abs(btn_roi[0] - 2544) <= 6 and abs(btn_roi[2] - 936) <= 12)
+
+    # 2. 4:3 全屏拉伸至 21:9（3440×1440，1.79× 横向拉伸，超出旧搜索区右界）
+    base_4x3 = np.zeros((1440, 1920, 3), dtype=np.uint8)
+    base_4x3[1200:1204, 952:1360] = (225, 225, 225)
+    base_4x3[1316:1320, 976:1336] = (138, 136, 152)
+    stretched_4x3 = cv2.resize(base_4x3, (3440, 1440), interpolation=cv2.INTER_LINEAR)
+    raw_4x3 = find_button(stretched_4x3)
+    btn_4x3 = find_button(stretched_4x3, aspect=4 / 3)
+    out["4:3 拉伸至 21:9（1.79×）按 game_aspect 还原后正常定位开启按钮"] = (
+        (raw_4x3 is None or raw_4x3.right < 2300) and btn_4x3 is not None
+        and abs(btn_4x3.left - round(952 * 3440 / 1920)) <= 6
+        and abs(btn_4x3.right - round(1360 * 3440 / 1920)) <= 6)
+
+    # 3. 21:9 显示器左右黑边（3440×1440 中间 2560×1440 16:9）+ 全局 layout 透传 + 几何变化失效缓存
+    single_16x9 = BLACK.copy()
+    for top, count, color in ((1240, 9, (240, 240, 240)), (1265, 7, (40, 100, 220))):
+        for start in range(1270, 1270 + count * 18, 18):
+            single_16x9[top:top + 15, start:start + 11] = color
+    cv2.putText(single_16x9, "5", (1195, 1282), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 4)
+    pillarboxed = cv2.copyMakeBorder(single_16x9, 0, 0, 440, 440, cv2.BORDER_CONSTANT)
+    bars_21x9 = (440 / 3440, 0.0, 440 / 3440, 0.0)
+    detector = PackScreenDetector(Mock())
+    single_texts = {"remaining": "剩余数", "apex": "APEX组合包", "single-remaining": "5"}
+    old_bars, old_aspect = layout.bars(), layout.game_aspect()
+    try:
+        layout.set_bars(bars_21x9)
+        layout.set_game_aspect(None)
+        with patch.object(detector.reader, "read", side_effect=lambda name, *_a, **_kw: single_texts.get(name, "")):
+            found_single = detector.read(pillarboxed)
+            anchor_roi = detector.last_discovered_rois.get("pack_single_anchor")
+            cached_anchor = detector._last_single_anchor
+        # 切换黑边几何后必须清空旧单包锚点缓存
+        layout.set_bars(None)
+        detector.read(np.zeros_like(pillarboxed))
+        cleared_after_bars_change = detector._last_single_anchor is None
+    finally:
+        layout.set_bars(old_bars)
+        layout.set_game_aspect(old_aspect)
+    out["21:9 左右黑边在无校准器时仍吃全局 layout.bars，单包识别与原图坐标回映及缓存失效正常"] = (
+        found_single == Screen("single", remaining=5, single_label="APEX组合包")
+        and anchor_roi is not None and anchor_roi[0] >= 440 + 1260
+        and cached_anchor == anchor_roi and cleared_after_bars_change)
+
+    # 4. 原生 32:9（5120×1440）：单包默认锚点居中、批量 5 列格子不被 32:9 稀释、右侧传家宝横幅可识别
+    frame_32x9 = np.zeros((1440, 5120, 3), dtype=np.uint8)
+    detector = PackScreenDetector(Mock())
+    anchor_32 = detector._single_anchor(frame_32x9, None)
+    # 在居中 16:9 安全区（x0=1280, w=2560）左侧摆出 5 列等距奖励格与底部货币行
+    grid_32x9 = frame_32x9.copy()
+    for row in range(2):
+        for col in range(5):
+            x = 1280 + 110 + col * 190
+            y = 260 + row * 190
+            cv2.rectangle(grid_32x9, (x, y), (x + 150, y + 150), (220, 220, 220), 2)
+    with patch.object(detector, "_read_calibration_roi_in_view",
+                      side_effect=lambda _f, name, _r: "100" if name == "pack_reward_currency" else None):
+        layout_32 = detector._batch_layout(grid_32x9, (0, 0, 5120, 1440))
+    heirloom_32x9 = frame_32x9.copy()
+    heirloom_32x9[1253:1382, 4460:5060] = (50, 35, 185)
+    cv2.putText(heirloom_32x9, "HEIRLOOM SHARDS", (4540, 1325), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 3)
+    reader = Mock()
+    reader.read.return_value = "传家宝碎片"
+    out["原生 32:9 单包锚点居中安全区，批量五列格子与右侧神话横幅不被整屏宽度稀释"] = (
+        anchor_32 == (2506, 1234, 179, 61)
+        and "pack_reward_grid" in layout_32 and "pack_reward_currency" in layout_32
+        and 1280 <= layout_32["pack_reward_grid"][0] <= 1450
+        and has_heirloom(heirloom_32x9, "batch", reader, load_packs_config())
+        and reader.read.call_args.args[0][:3] == ("heirloom", "batch", "edge"))
+
+
 def main():
     print("开箱视觉、单行 OCR 和传家宝识别")
     out = {}
@@ -580,6 +672,7 @@ def main():
     currency_checks(out)
     reward_calibration_checks(out)
     thin_crop_safety_checks(out, folder)
+    ultrawide_layout_mapping_checks(out)
     real_sample_checks(out)
     real_reward_checks(out)
     real_video_checks(out, folder)
