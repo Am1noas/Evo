@@ -185,7 +185,7 @@ class LobbyNameDecoupleTests(unittest.TestCase):
             cfg={"give_up_blank_reads": 2, "max_reads": 6, "language": "zh-CN"},
             read=lambda _frame, field_rois=None: dict(calibrated_name if field_rois else empty),
         )
-        watcher = lobby.LobbyWatcher(reader, self.post, self.conn, self.logs.append)
+        watcher = lobby.LobbyWatcher(reader, self.post, self.conn)
 
         watcher.update("lobby", "frame", self.t0, field_rois=rois)
         self.assertIsNone(self.post.player_name)
@@ -216,7 +216,7 @@ class LobbyNameDecoupleTests(unittest.TestCase):
             cfg={"give_up_blank_reads": 2, "max_reads": 6, "language": "zh-CN"},
             read=lambda _frame, field_rois=None: dict(next(calibrated_seq) if field_rois else empty),
         )
-        watcher = lobby.LobbyWatcher(reader, self.post, self.conn, self.logs.append)
+        watcher = lobby.LobbyWatcher(reader, self.post, self.conn)
 
         with patch("lobby.storage.save_lobby") as save_lobby, patch("calibration.calibrate"):
             watcher.update("lobby", "frame", self.t0, field_rois=rois)
@@ -252,7 +252,7 @@ class LobbyNameDecoupleTests(unittest.TestCase):
                     cfg={"give_up_blank_reads": 2, "max_reads": 6, "language": "zh-CN"},
                     read=lambda _frame, field_rois=None: dict(only_tier if field_rois else only_name),
                 )
-                watcher = lobby.LobbyWatcher(reader, self.post, self.conn, self.logs.append)
+                watcher = lobby.LobbyWatcher(reader, self.post, self.conn)
                 watcher.user_regions = user_regions
 
                 merged = watcher._read("frame", rois)
