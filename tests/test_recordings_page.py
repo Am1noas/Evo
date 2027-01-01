@@ -3120,6 +3120,11 @@ def checks(extra=None):
         raw.count('id="rec-control"') == 1 and 'aria-label="自动录像"' in raw and '/settings#h-video' in raw)
     status = client.get("/recordings/status")
     out["独立面板无采集快照时不猜测录像状态"] = status.json["state"] == "unknown" and status.cache_control.no_store
+    with mock.patch.dict(panel_app.app.config, VIDEO_PREVIEW=lambda: b"abc"):
+        out["录像预览只随面板请求返回，禁止缓存"] = (
+            client.get("/recordings/status").json["preview"] is None
+            and client.get("/recordings/status", headers={"X-Evo-Fetch": "1"}).json["preview"] == "YWJj"
+            and status.cache_control.no_store)
     with mock.patch.dict(panel_app.app.config, VIDEO_STATUS=lambda: ("recording", time.time() - 65)):
         data = client.get("/recordings/status").json
         out["关闭自动录像后本局仍按实际状态计时"] = (

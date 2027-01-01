@@ -241,6 +241,11 @@ def recorder_checks(tmp):
     tray_logs = evo_log_list()
     rec = evo_app.Recorder()
     with mock.patch.object(rec, "_recording", return_value=True):
+        rec.status["video_preview"] = (evo_app.time.monotonic(), b"jpg")
+        preview = rec.video_preview()
+        rec.status["video_preview"] = (evo_app.time.monotonic() - 13, b"jpg")
+        out["对局缩略图超过 12 秒不再展示"] = preview == b"jpg" and rec.video_preview() is None
+        rec.status.pop("video_preview")
         initial = rec.video_status()
         rec.status["video"] = (evo_app.time.monotonic(), "recording", 123)
         fresh = rec.video_status()

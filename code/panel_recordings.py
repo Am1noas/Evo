@@ -61,6 +61,7 @@
 """
 
 import atexit
+import base64
 import ctypes
 import json
 import os
@@ -2591,7 +2592,10 @@ def video_status():
         elapsed = max(0, int(time.time() - detail))
     elif not enabled and state in ("waiting", "waiting_game", "drop", "excluded", "paused"):
         state = "off"
-    response = jsonify(enabled=enabled, state=state, elapsed=elapsed, error=detail if state == "error" else "")
+    preview = current_app.config.get("VIDEO_PREVIEW")
+    jpg = preview() if preview and request.headers.get("X-Evo-Fetch") == "1" else None
+    response = jsonify(enabled=enabled, state=state, elapsed=elapsed, error=detail if state == "error" else "",
+                       preview=base64.b64encode(jpg).decode("ascii") if jpg else None)
     response.cache_control.no_store = True
     return response
 

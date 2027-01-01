@@ -170,6 +170,16 @@
   {% macro control() %}
   <section class="rec-control" id="rec-control" aria-label="对局录像控制"
            data-status="{{ url_for('recordings.video_status') }}">
+    <div class="rec-thumb rec-preview" aria-hidden="true">
+      <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+        <rect x="2" y="5" width="14" height="14" rx="3"/><path d="M16 10l6-4v12l-6-4z"/>
+      </svg>
+      <img alt="" hidden>
+    </div>
+    <div class="rec-control-live">
+      <strong role="status">正在确认录像状态…</strong>
+      <span class="num" role="timer" aria-label="已录时长" hidden></span>
+    </div>
     <div class="rec-control-head">
       <form method="post" action="{{ url_for('recordings.toggle') }}">
         <input type="hidden" name="token" value="{{ token }}">
@@ -181,21 +191,18 @@
         </button>
       </form>
       {% if enabled or has_ffmpeg %}
-      <a class="rec-control-gear" href="{{ url_for('settings.page') }}#h-video" aria-label="录像设置" title="录像设置">
+      <a class="btn rec-control-gear" href="{{ url_for('settings.page') }}#h-video" aria-label="录像设置" title="录像设置">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
           <path d="M10 2h4l.6 2.5 2.5 1.4 2.4-.7 2 3.5-1.8 1.8v3l1.8 1.8-2 3.5-2.4-.7-2.5 1.4L14 22h-4l-.6-2.5-2.5-1.4-2.4.7-2-3.5 1.8-1.8v-3L2.5 8.7l2-3.5 2.4.7 2.5-1.4Z"/>
           <circle cx="12" cy="12" r="3.5"/>
         </svg>
+        详细设置
       </a>
       {% else %}
-      <span class="rec-control-note">缺少录像组件 ffmpeg</span>
+      <span class="muted">缺少录像组件 ffmpeg</span>
       {% endif %}
     </div>
-    <div class="rec-control-live">
-      <strong role="status">正在确认录像状态…</strong>
-      <span class="num" role="timer" aria-label="已录时长" hidden></span>
-    </div>
-    <div class="rec-control-note" id="rec-control-note">开关仅影响后续对局</div>
+    <div class="rec-control-note" id="rec-control-note"></div>
     <div role="alert" class="update-error" hidden></div>
   </section>
   {% endmacro %}

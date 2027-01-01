@@ -6,12 +6,13 @@
   const form = card.querySelector("form");
   const toggle = form.querySelector("button");
   const title = card.querySelector("strong");
+  const preview = card.querySelector(".rec-preview img");
   const note = card.querySelector(".rec-control-note");
   const timer = card.querySelector('[role="timer"]');
   const alert = card.querySelector('[role="alert"]');
   const signal = window.__evoPageSignal;
   const labels = {
-    off: "自动录像已关闭", waiting_game: "等待游戏启动", waiting: "等待对局",
+    off: "未在录制", waiting_game: "等待游戏启动", waiting: "等待对局",
     paused: "战绩记录已暂停", excluded: "当前模式不录制", drop: "等待跳伞",
     starting: "正在准备录像", recording: "正在录制", saving: "正在保存录像",
     error: "录像异常", unknown: "暂时无法确认录像状态"
@@ -43,11 +44,14 @@
       card.dataset.state = state;
       title.textContent = labels[state] || labels.unknown;
     }
+    preview.hidden = !data.preview;
+    if (data.preview) preview.src = "data:image/jpeg;base64," + data.preview;
+    else preview.removeAttribute("src");
     timer.hidden = state !== "recording";
     started = timer.hidden ? null : performance.now() - data.elapsed * 1000;
     tick();
     note.textContent = data.error || (state === "recording" && !data.enabled
-      ? "本局继续录制，后续对局不再自动录制" : "开关仅影响后续对局");
+      ? "本局继续录制，后续对局不再自动录制" : "");
   }
 
   async function refresh() {
@@ -55,7 +59,7 @@
     const current = request = new AbortController();
     const timeout = setTimeout(() => current.abort(), 5000);
     try {
-      const response = await fetch(card.dataset.status, { signal: current.signal, cache: "no-store" });
+      const response = await fetch(card.dataset.status, { signal: current.signal, cache: "no-store", headers: { "X-Evo-Fetch": "1" } });
       if (!response.ok) throw Error();
       const data = await response.json();
       if (current === request) display(data);
