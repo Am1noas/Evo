@@ -28,6 +28,24 @@
 .rec-intro-text { max-width: 36em; color: var(--text); line-height: 1.7; word-break: keep-all; overflow-wrap: anywhere; }  /* 只在标点处换行，别把"之后"拆开；太窄时照样能断 */
 .rec-intro .btn { margin-top: 4px; }
 /* 列表：一格一个录像，按内容区的宽度排（窄了两列、一列） */
+.rec-control { box-sizing: border-box; height: 100%; display: flex; flex-direction: column; justify-content: space-between;
+  gap: 14px; padding: 14px 16px; background: var(--inset); border: 1px solid var(--border); border-radius: 8px; }
+.rec-control-head { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+.rec-control-gear { display: grid; place-items: center; width: 34px; height: 34px; color: var(--muted); border-radius: 6px; }
+.rec-control-gear:hover { color: var(--text); background: var(--card); }
+.rec-control-live { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; }
+.rec-control-live strong { display: flex; align-items: center; gap: 8px; font-size: 16px; }
+.rec-control-live strong::before { content: ""; width: 9px; height: 9px; background: var(--muted); border-radius: 50%; }
+.rec-control[data-state="recording"] strong::before, .rec-control[data-state="error"] strong::before { background: var(--accent); }
+.rec-control [role="timer"] { font-variant-numeric: tabular-nums; font-size: 24px; font-weight: 600; }
+.rec-control-note, .rec-control [role="alert"] { font-size: 13px; overflow-wrap: anywhere; text-align: center; }
+.rec-control-note { color: var(--muted); }
+.rec-compact .rec-control, .rec-list > .rec-control { height: auto; flex-direction: row; align-items: center;
+  flex-wrap: wrap; justify-content: flex-start; padding: 8px 12px; }
+.rec-list > .rec-control { margin-bottom: 12px; }
+.rec-compact .rec-control [role="timer"] { font-size: 16px; }
+.rec-return { float: right; font-size: 14px; font-weight: 400; }
+
 .rec-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
 .rec-card { height: 100%; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--card); }
 .rec-card:hover { border-color: var(--muted); }
